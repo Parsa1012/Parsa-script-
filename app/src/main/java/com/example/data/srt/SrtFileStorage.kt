@@ -38,18 +38,26 @@ object SrtFileStorage {
 
         try {
             val resolver = context.contentResolver
-            val contentValues = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.Downloads.IS_PENDING, 1)
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+            val candidateMimes = listOf(mimeType, "text/plain").distinct()
+            var itemUri: Uri? = null
+            for (candidateMime in candidateMimes) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, candidateMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                itemUri = runCatching { resolver.insert(collection, values) }.getOrNull()
+                if (itemUri != null) break
             }
 
-            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val itemUri = resolver.insert(collection, contentValues)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("امکان ایجاد فایل در پوشه Downloads وجود ندارد.")
+            if (itemUri == null) {
+                return@withContext Result.success(
+                    SaveOutcome.RequiresSafDocumentPicker(fileName, mimeType)
                 )
+            }
 
             resolver.openOutputStream(itemUri)?.use { outputStream ->
                 outputStream.write(content.toByteArray(Charsets.UTF_8))
@@ -61,9 +69,10 @@ object SrtFileStorage {
                 )
             }
 
-            contentValues.clear()
-            contentValues.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(itemUri, contentValues, null, null)
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
 
             Result.success(SaveOutcome.SavedToDownloads(fileName, itemUri))
         } catch (e: SecurityException) {

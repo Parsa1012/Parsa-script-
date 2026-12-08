@@ -1,4 +1,4 @@
-name: Build and Release Android APK (v1.2.0)
+name: Build and Release Android APK (v1.3.0)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Test, Build APK & Publish v1.2.0 Release
+    name: Test, Build Release APK & Publish v1.3.0
     runs-on: ubuntu-latest
 
     steps:
@@ -34,20 +34,27 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.SrtFormatterTest" --tests "com.example.AiFailoverConfigTest" --tests "com.example.ExampleUnitTest" --no-daemon
 
-      - name: Prepare signing keystore
+      - name: Prepare Release Keystore (persistent signature + v1/v2/v3 compatibility)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-            echo "BUILD_TASK=assembleRelease" >> "$GITHUB_ENV"
-            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "$KEYSTORE_BASE64" | base64 -d > /tmp/ci-upload-key.jks
+            echo "KEYSTORE_PATH=/tmp/ci-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_ALIAS=upload" >> "$GITHUB_ENV"
+            echo "SIGN_STORE_PASS=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASS=$KEY_PASSWORD" >> "$GITHUB_ENV"
           else
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            elif [ ! -f debug.keystore ]; then
+              base64 -d debug.keystore.base64 > /tmp/ci-debug.p12
+            else
               keytool -genkeypair -v \
-                -keystore debug.keystore \
+                -keystore /tmp/ci-debug.p12 \
+                -storetype PKCS12 \
                 -storepass android \
                 -alias androiddebugkey \
                 -keypass android \
@@ -56,38 +63,64 @@ jobs:
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
-            echo "BUILD_TASK=assembleDebug" >> "$GITHUB_ENV"
-            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            rm -f /tmp/ci-upload-key.jks
+            keytool -importkeystore \
+              -srckeystore /tmp/ci-debug.p12 \
+              -srcstoretype PKCS12 \
+              -srcstorepass android \
+              -srcalias androiddebugkey \
+              -destkeystore /tmp/ci-upload-key.jks \
+              -deststoretype PKCS12 \
+              -deststorepass android \
+              -destalias upload \
+              -destkeypass android \
+              -noprompt
+            echo "KEYSTORE_PATH=/tmp/ci-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "SIGN_ALIAS=upload" >> "$GITHUB_ENV"
+            echo "SIGN_STORE_PASS=android" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PASS=android" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Android APK
-        env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew ${{ env.BUILD_TASK }} --no-daemon
+      - name: Build Non-Debuggable Release APK
+        run: ./gradlew assembleRelease --no-daemon
 
-      - name: Rename APK for Release
+      - name: Align and Sign APK with v1 + v2 + v3 Schemes & Verify
         run: |
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           mkdir -p dist
-          cp "${{ env.APK_PATH }}" "dist/ZirnevisYar-v1.2.0.apk"
+          "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 \
+            "app/build/outputs/apk/release/app-release.apk" \
+            "dist/ZirnevisYar-v1.3.0-aligned.apk"
+          "${BUILD_TOOLS_DIR}/apksigner" sign \
+            --ks "${{ env.KEYSTORE_PATH }}" \
+            --ks-key-alias "${{ env.SIGN_ALIAS }}" \
+            --ks-pass "pass:${{ env.SIGN_STORE_PASS }}" \
+            --key-pass "pass:${{ env.SIGN_KEY_PASS }}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "dist/ZirnevisYar-v1.3.0.apk" \
+            "dist/ZirnevisYar-v1.3.0-aligned.apk"
+          rm -f "dist/ZirnevisYar-v1.3.0-aligned.apk" "dist/ZirnevisYar-v1.3.0.apk.idsig"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "dist/ZirnevisYar-v1.3.0.apk"
 
-      - name: Publish directly to GitHub Release v1.2.0 (no workflow artifacts)
+      - name: Publish directly to GitHub Release v1.3.0 (no workflow artifacts)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: "نسخه 1.2.0 - زیرنویس‌یار"
+          tag_name: v1.3.0
+          name: "نسخه 1.3.0 - زیرنویس‌یار (سازگار با اندروید ۱۳ و A32)"
           body: |
-            ## تغییرات نسخه 1.2.0 زیرنویس‌یار
-            - حفظ بافت دیالوگ و لحن بین قطعات متوالی (Context-Aware Window)
-            - خنک‌سازی هوشمند ۶۰ ثانیه‌ای برای کلیدهای Rate Limit شده (429) به همراه آمار مصرف کلیدها
-            - ویرایش مستقیم نام مدل‌ها در تنظیمات بدون نیاز به حذف و اضافه‌کردن مجدد
-            - ذخیره خودکار پیشرفت زیرنویس هر ویدیو و بازیابی خودکار هنگام باز کردن مجدد
-            - پخش‌کننده تمام‌صفحه (Fullscreen) و پرش مستقیم به لحظه هر دیالوگ با لمس کارت (Tap-to-Seek)
-            - تنظیمات ظاهر زیرنویس (اندازه فونت و دوزبانه/تک‌زبانه)، سرعت گوینده دوبله و میزان کاهش صدای اصلی فیلم
-            - ابزارهای حرفه‌ای ویرایش: شیفت زمانی (+0.5 / -0.5 ثانیه)، ادغام و حذف قطعه، و خروجی SRT فارسی، SRT دوزبانه و WebVTT
+            ## تغییرات و رفع باگ‌های نسخه 1.3.0 زیرنویس‌یار
+            - **رفع مشکل نصب در اندروید ۱۳ و گوشی‌هایی مثل Galaxy A32:** خروجی Release غیر دیباگ با امضای استاندارد سه‌گانه (v1 + v2 + v3) و ترازبندی حافظه (`zipalign -p 4`) — نکته: اگر نسخه آزمایشی قدیمی قبلاً نصب شده، ابتدا آن را پاک کرده و سپس نسخه جدید را نصب کنید.
+            - **پشتیبانی از ویدیوهای MKV / AVI / AC3 / MP3:** افزودن مبدل داخلی MediaCodec به WAV برای کدک‌های صوتی غیر AAC و رفع باگ لغزش زمان‌بندی در استخراج قطعات صوتی.
+            - **بهبود ترجمه ویدیوهای طولانی:** دسته‌بندی هوشمند ترجمه عامیانه به بخش‌های ۳۵تایی برای جلوگیری از بریده شدن خروجی JSON.
+            - **ذخیره پیشرفت و پایداری در اندروید ۱۳:** ذخیره مرحله‌به‌مرحله هنگام پردازش کامل ویدیو همراه با نمایش پیشرفت قطعه، سازگاری کامل ذخیره‌سازی با MediaStore در One UI 5، حفظ وضعیت پخش هنگام چرخش صفحه و توقف خودکار پخش در پس‌زمینه.
+            - **امکانات جدید پلیر و ویرایشگر:** جستجو و فیلتر در میان دیالوگ‌ها، کنترل سرعت پخش ویدیو (`0.75x` تا `1.5x`)، دکمه چرخش افقی در تمام‌صفحه، و شمارشگر زنده استراحت کلیدها در تنظیمات.
           draft: false
           prerelease: false
           overwrite_files: true
-          files: dist/ZirnevisYar-v1.2.0.apk
+          files: dist/ZirnevisYar-v1.3.0.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

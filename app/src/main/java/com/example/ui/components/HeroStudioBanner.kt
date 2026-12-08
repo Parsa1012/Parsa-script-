@@ -96,9 +96,9 @@ fun HeroStudioBanner(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (activeApiKeysCount > 0) {
-                                "v1.2.0 • $activeApiKeysCount کلید فعال • SRT و دوبله"
+                                "v1.3.0 • $activeApiKeysCount کلید فعال • SRT و دوبله"
                             } else {
-                                "v1.2.0 • نیازمند ثبت کلید API"
+                                "v1.3.0 • نیازمند ثبت کلید API"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer

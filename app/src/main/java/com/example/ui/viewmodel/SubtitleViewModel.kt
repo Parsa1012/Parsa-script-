@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -170,6 +171,12 @@ class SubtitleViewModel(
         cancelAllWork()
         viewModelScope.launch {
             val appCtx = context.applicationContext
+            runCatching {
+                appCtx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             VideoInspector.inspect(appCtx, uri)
                 .onSuccess { metadata ->
                     val cached = VideoProjectCacheStore.load(appCtx, metadata)
@@ -204,6 +211,8 @@ class SubtitleViewModel(
                             it.copy(
                                 selectedVideo = metadata,
                                 processingState = ProcessingUiState.Idle,
+                                batchProgressText = null,
+                                subtitleSearchQuery = "",
                                 liveWatchMode = LiveWatchMode.NORMAL,
                                 isChunkBuffering = false,
                                 bufferingMessage = null,
@@ -608,11 +617,15 @@ class SubtitleViewModel(
             return
         }
 
-        batchJob?.cancel()
+        cancelAllWork()
         batchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    liveWatchMode = LiveWatchMode.NORMAL,
+                    isChunkBuffering = false,
+                    bufferingMessage = null,
                     processingState = ProcessingUiState.Processing(ProcessingStage.PREPARING_VIDEO),
+                    batchProgressText = "در حال محاسبه قطعات صوتی...",
                     lastSavedFileName = null
                 )
             }
@@ -625,14 +638,19 @@ class SubtitleViewModel(
                     .coerceAtLeast(1)
 
                 val allCues = mutableListOf<SubtitleCue>()
+                val doneChunks = mutableSetOf<Int>()
                 var lastTrace: FailoverTrace? = null
 
                 for (chunkIdx in 0 until chunkCount) {
                     val startMs = chunkIdx * chunkDurationMs
                     val endMs = (startMs + chunkDurationMs).coerceAtMost(totalDurationMs)
+                    val progressLabel = "قطعه ${chunkIdx + 1} از $chunkCount (${SrtFormatter.formatDurationReadable(startMs)} تا ${SrtFormatter.formatDurationReadable(endMs)})"
 
                     _uiState.update {
-                        it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.EXTRACTING_SPEECH))
+                        it.copy(
+                            processingState = ProcessingUiState.Processing(ProcessingStage.EXTRACTING_SPEECH),
+                            batchProgressText = "استخراج صدای $progressLabel"
+                        )
                     }
 
                     val chunkPayload = AudioChunkExtractor.extractChunk(
@@ -643,7 +661,10 @@ class SubtitleViewModel(
                     ).getOrElse { throw it }
 
                     _uiState.update {
-                        it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.TRANSLATING_PERSIAN))
+                        it.copy(
+                            processingState = ProcessingUiState.Processing(ProcessingStage.TRANSLATING_PERSIAN),
+                            batchProgressText = "ترنسکرایب و ترجمه $progressLabel"
+                        )
                     }
 
                     val chunkRes = geminiRepo.transcribeAudioChunk(
@@ -655,11 +676,28 @@ class SubtitleViewModel(
                     ).getOrElse { throw it }
 
                     allCues.addAll(chunkRes.cues)
+                    doneChunks.add(chunkIdx)
                     lastTrace = chunkRes.trace
+
+                    // Save progressive results after every chunk so partial work is never lost.
+                    val partialIndexed = allCues
+                        .sortedBy { it.startTimeMs }
+                        .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+                    _uiState.update {
+                        it.copy(
+                            liveCues = partialIndexed,
+                            bufferedChunkIndices = doneChunks.toSet(),
+                            lastFailoverTrace = lastTrace
+                        )
+                    }
+                    persistCurrentProjectCache()
                 }
 
                 _uiState.update {
-                    it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.BUILDING_SRT))
+                    it.copy(
+                        processingState = ProcessingUiState.Processing(ProcessingStage.BUILDING_SRT),
+                        batchProgressText = "قالب‌بندی نهایی فایل زیرنویس..."
+                    )
                 }
 
                 val indexedCues = allCues
@@ -670,6 +708,7 @@ class SubtitleViewModel(
                 if (formatted.isBlank()) {
                     _uiState.update {
                         it.copy(
+                            batchProgressText = null,
                             processingState = ProcessingUiState.Error(
                                 "گفتاری در این ویدیو شناسایی نشد یا خروجی زیرنویس خالی بود."
                             )
@@ -680,7 +719,8 @@ class SubtitleViewModel(
                         it.copy(
                             liveCues = indexedCues,
                             lastFailoverTrace = lastTrace,
-                            bufferedChunkIndices = (0 until chunkCount).toSet(),
+                            bufferedChunkIndices = doneChunks,
+                            batchProgressText = null,
                             processingState = ProcessingUiState.Ready(
                                 cues = indexedCues,
                                 rawSrt = formatted
@@ -693,16 +733,30 @@ class SubtitleViewModel(
                 throw e
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "خطا در استخراج و ترجمه زیرنویس ویدیو."
-                _uiState.update { it.copy(processingState = ProcessingUiState.Error(msg)) }
+                _uiState.update {
+                    it.copy(
+                        batchProgressText = null,
+                        processingState = ProcessingUiState.Error(msg)
+                    )
+                }
             }
         }
     }
 
     fun cancelProcessing() {
         cancelAllWork()
+        val existingCues = _uiState.value.liveCues
         _uiState.update {
             it.copy(
-                processingState = ProcessingUiState.Idle,
+                processingState = if (existingCues.isNotEmpty()) {
+                    ProcessingUiState.Ready(
+                        cues = existingCues,
+                        rawSrt = SrtFormatter.formatCues(existingCues, it.exportFormat)
+                    )
+                } else {
+                    ProcessingUiState.Idle
+                },
+                batchProgressText = null,
                 isChunkBuffering = false,
                 bufferingMessage = null
             )
@@ -743,6 +797,10 @@ class SubtitleViewModel(
 
     fun setPreviewMode(mode: PreviewMode) {
         _uiState.update { it.copy(previewMode = mode) }
+    }
+
+    fun setSubtitleSearchQuery(query: String) {
+        _uiState.update { it.copy(subtitleSearchQuery = query) }
     }
 
     fun setExportFormat(format: SubtitleExportFormat) {

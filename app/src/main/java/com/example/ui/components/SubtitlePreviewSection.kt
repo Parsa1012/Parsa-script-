@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -68,6 +70,8 @@ fun SubtitlePreviewSection(
     activeCueIndex: Int?,
     previewMode: PreviewMode,
     exportFormat: SubtitleExportFormat,
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
     onPreviewModeChange: (PreviewMode) -> Unit,
     onExportFormatChange: (SubtitleExportFormat) -> Unit,
     onEditCueText: (cueIndex: Int, newText: String) -> Unit,
@@ -226,17 +230,70 @@ fun SubtitlePreviewSection(
 
         when (previewMode) {
             PreviewMode.CARDS -> {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    cues.forEachIndexed { idx, cue ->
-                        SubtitleCueCard(
-                            cue = cue,
-                            isActive = cue.index == activeCueIndex,
-                            canMergeWithNext = idx < cues.lastIndex,
-                            onSaveEdit = { updated -> onEditCueText(cue.index, updated) },
-                            onDelete = { onDeleteCue(cue.index) },
-                            onMergeNext = { onMergeCueWithNext(cue.index) },
-                            onSeekTo = { onSeekToMs(cue.startTimeMs) }
-                        )
+                if (cues.size > 3 || searchQuery.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = { Text("جستجو در متن فارسی، انگلیسی یا شماره قطعه...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "جستجو"
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "پاک کردن جستجو"
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .testTag("subtitle_search_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+
+                val filteredCues = remember(cues, searchQuery) {
+                    val q = searchQuery.trim().lowercase()
+                    if (q.isEmpty()) {
+                        cues
+                    } else {
+                        cues.filter { cue ->
+                            cue.persianText.lowercase().contains(q) ||
+                                cue.englishText.lowercase().contains(q) ||
+                                "#${cue.index}".contains(q)
+                        }
+                    }
+                }
+
+                if (filteredCues.isEmpty()) {
+                    Text(
+                        text = "قطعه‌ای مطابق جستجو پیدا نشد.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        filteredCues.forEach { cue ->
+                            val originalPos = cues.indexOfFirst { it.index == cue.index }
+                            SubtitleCueCard(
+                                cue = cue,
+                                isActive = cue.index == activeCueIndex,
+                                canMergeWithNext = originalPos in 0 until cues.lastIndex,
+                                onSaveEdit = { updated -> onEditCueText(cue.index, updated) },
+                                onDelete = { onDeleteCue(cue.index) },
+                                onMergeNext = { onMergeCueWithNext(cue.index) },
+                                onSeekTo = { onSeekToMs(cue.startTimeMs) }
+                            )
+                        }
                     }
                 }
             }

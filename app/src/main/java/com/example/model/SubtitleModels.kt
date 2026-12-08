@@ -128,8 +128,10 @@ sealed interface ProcessingUiState {
 data class SubtitleStudioUiState(
     val selectedVideo: VideoMetadata? = null,
     val processingState: ProcessingUiState = ProcessingUiState.Idle,
+    val batchProgressText: String? = null,
     val previewMode: PreviewMode = PreviewMode.CARDS,
     val exportFormat: SubtitleExportFormat = SubtitleExportFormat.SRT_PERSIAN,
+    val subtitleSearchQuery: String = "",
     val isSaving: Boolean = false,
     val lastSavedFileName: String? = null,
     val liveWatchMode: LiveWatchMode = LiveWatchMode.NORMAL,

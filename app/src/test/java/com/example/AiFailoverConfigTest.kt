@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.ai.GeminiDirectClient
+import com.example.data.ai.GeminiSubtitleAiRepository
 import com.example.data.settings.AiSettingsStore
 import com.example.model.AiSettingsState
 import com.example.model.AiTaskType
@@ -49,5 +50,37 @@ class AiFailoverConfigTest {
 
         val ordered = GeminiDirectClient.orderKeysWithCooldown(keys, now)
         assertEquals(listOf("k3", "k4", "k2", "k1"), ordered.map { it.id })
+    }
+
+    @Test
+    fun extractJsonPayload_handlesMarkdownFencesAndPreambleProse() {
+        val raw = """
+            Here is the JSON result:
+            ```json
+            {
+              "cues": [
+                {
+                  "startOffsetMs": 500,
+                  "endOffsetMs": 2500,
+                  "englishText": "What's up?",
+                  "translatedText": "چه خبر؟"
+                }
+              ]
+            }
+            ```
+            Done!
+        """.trimIndent()
+
+        val extracted = GeminiSubtitleAiRepository.extractJsonPayload(raw)
+        assertTrue(extracted.startsWith("{"))
+        assertTrue(extracted.endsWith("}"))
+        assertTrue(extracted.contains("\"translatedText\": \"چه خبر؟\""))
+    }
+
+    @Test
+    fun extractJsonPayload_handlesBareArrayWithSurroundingText() {
+        val raw = "Result:\n[{\"index\": 1, \"translatedText\": \"دمت گرم!\"}]\nEnd."
+        val extracted = GeminiSubtitleAiRepository.extractJsonPayload(raw)
+        assertEquals("[{\"index\": 1, \"translatedText\": \"دمت گرم!\"}]", extracted)
     }
 }

@@ -45,10 +45,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -83,6 +86,18 @@ fun AiSettingsModal(
 ) {
     var newKeyLabel by remember { mutableStateOf("") }
     var newKeyValue by remember { mutableStateOf("") }
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val hasAnyKeyInCooldown = settings.apiKeys.any { it.isInCooldown(nowEpochMs) }
+    LaunchedEffect(hasAnyKeyInCooldown, settings.apiKeys) {
+        if (hasAnyKeyInCooldown) {
+            while (true) {
+                nowEpochMs = System.currentTimeMillis()
+                if (settings.apiKeys.none { it.isInCooldown(nowEpochMs) }) break
+                delay(1_000L)
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -349,6 +364,7 @@ fun AiSettingsModal(
                                             settings.apiKeys.forEachIndexed { index, entry ->
                                                 ApiKeyRow(
                                                     entry = entry,
+                                                    nowEpochMs = nowEpochMs,
                                                     canMoveUp = index > 0,
                                                     canMoveDown = index < settings.apiKeys.lastIndex,
                                                     onToggle = { onToggleApiKey(entry.id, it) },
@@ -384,6 +400,7 @@ fun AiSettingsModal(
 @Composable
 private fun ApiKeyRow(
     entry: ApiKeyEntry,
+    nowEpochMs: Long,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -391,9 +408,8 @@ private fun ApiKeyRow(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val nowMs = System.currentTimeMillis()
-    val inCooldown = entry.isInCooldown(nowMs)
-    val remainingSec = entry.remainingCooldownSeconds(nowMs)
+    val inCooldown = entry.isInCooldown(nowEpochMs)
+    val remainingSec = entry.remainingCooldownSeconds(nowEpochMs)
 
     Surface(
         shape = RoundedCornerShape(12.dp),

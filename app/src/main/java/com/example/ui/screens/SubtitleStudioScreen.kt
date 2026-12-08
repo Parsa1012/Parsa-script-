@@ -344,6 +344,7 @@ fun SubtitleStudioScreen(
                         ProcessingPipelineCard(
                             hasVideoSelected = uiState.selectedVideo != null,
                             processingState = uiState.processingState,
+                            batchProgressText = uiState.batchProgressText,
                             onStartProcessing = { viewModel.startFullFileProcessing() },
                             onCancelProcessing = { viewModel.cancelProcessing() }
                         )
@@ -362,6 +363,8 @@ fun SubtitleStudioScreen(
                                 activeCueIndex = uiState.activeCueIndex,
                                 previewMode = uiState.previewMode,
                                 exportFormat = uiState.exportFormat,
+                                searchQuery = uiState.subtitleSearchQuery,
+                                onSearchQueryChange = viewModel::setSubtitleSearchQuery,
                                 onPreviewModeChange = viewModel::setPreviewMode,
                                 onExportFormatChange = viewModel::setExportFormat,
                                 onEditCueText = viewModel::updateCuePersianText,

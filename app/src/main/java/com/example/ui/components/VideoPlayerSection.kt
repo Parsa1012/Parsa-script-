@@ -1,8 +1,11 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -60,6 +64,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,6 +82,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -116,12 +126,22 @@ fun VideoPlayerSection(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isDubSpeaking by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var isLandscapeForced by remember { mutableStateOf(false) }
     var showAppearanceControls by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
     }
 
     val dubSpeaker = remember {
@@ -136,6 +156,10 @@ fun VideoPlayerSection(
 
     LaunchedEffect(aiSettings.dubSpeechRate) {
         dubSpeaker.updateSpeechRate(aiSettings.dubSpeechRate)
+    }
+
+    LaunchedEffect(playbackSpeed) {
+        exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
     LaunchedEffect(videoUri) {
@@ -192,8 +216,38 @@ fun VideoPlayerSection(
         }
     }
 
+    // Pause player and dubbing cleanly when app goes to background or screen locks.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+                dubSpeaker.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Restore screen orientation when exiting fullscreen.
+    DisposableEffect(isFullscreen, isLandscapeForced) {
+        val activity = context as? Activity
+        if (isFullscreen && isLandscapeForced) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose {
+            if (!isFullscreen) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             dubSpeaker.release()
             exoPlayer.release()
         }
@@ -201,9 +255,16 @@ fun VideoPlayerSection(
 
     if (isFullscreen) {
         Dialog(
-            onDismissRequest = { isFullscreen = false },
+            onDismissRequest = {
+                isLandscapeForced = false
+                isFullscreen = false
+            },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            BackHandler {
+                isLandscapeForced = false
+                isFullscreen = false
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
@@ -214,13 +275,18 @@ fun VideoPlayerSection(
                 VideoViewportBox(
                     exoPlayer = exoPlayer,
                     isFullscreen = true,
+                    isLandscapeForced = isLandscapeForced,
                     isChunkBuffering = isChunkBuffering,
                     bufferingMessage = bufferingMessage,
                     activeSubtitleText = activeSubtitleText,
                     activeEnglishText = activeEnglishText,
                     subtitleFontSizeSp = aiSettings.subtitleFontSizeSp + 2f,
                     showBilingualOverlay = aiSettings.showBilingualOverlay,
-                    onToggleFullscreen = { isFullscreen = false },
+                    onToggleFullscreen = {
+                        isLandscapeForced = false
+                        isFullscreen = false
+                    },
+                    onToggleOrientation = { isLandscapeForced = !isLandscapeForced },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -280,6 +346,7 @@ fun VideoPlayerSection(
                 VideoViewportBox(
                     exoPlayer = exoPlayer,
                     isFullscreen = false,
+                    isLandscapeForced = false,
                     isChunkBuffering = isChunkBuffering,
                     bufferingMessage = bufferingMessage,
                     activeSubtitleText = activeSubtitleText,
@@ -287,6 +354,7 @@ fun VideoPlayerSection(
                     subtitleFontSizeSp = aiSettings.subtitleFontSizeSp,
                     showBilingualOverlay = aiSettings.showBilingualOverlay,
                     onToggleFullscreen = { isFullscreen = true },
+                    onToggleOrientation = {},
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
@@ -481,6 +549,26 @@ fun VideoPlayerSection(
                             },
                             valueRange = 0f..0.5f
                         )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "سرعت پخش ویدیو:",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0.75f, 1.0f, 1.25f, 1.5f).forEach { speedOption ->
+                                FilterChip(
+                                    selected = playbackSpeed == speedOption,
+                                    onClick = { playbackSpeed = speedOption },
+                                    label = { Text("${speedOption}x") },
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -628,6 +716,7 @@ fun VideoPlayerSection(
 private fun VideoViewportBox(
     exoPlayer: ExoPlayer,
     isFullscreen: Boolean,
+    isLandscapeForced: Boolean,
     isChunkBuffering: Boolean,
     bufferingMessage: String?,
     activeSubtitleText: String?,
@@ -635,6 +724,7 @@ private fun VideoViewportBox(
     subtitleFontSizeSp: Float,
     showBilingualOverlay: Boolean,
     onToggleFullscreen: () -> Unit,
+    onToggleOrientation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -667,27 +757,58 @@ private fun VideoViewportBox(
             )
         }
 
-        // Fullscreen toggle button
-        FilledTonalIconButton(
-            onClick = onToggleFullscreen,
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .size(44.dp)
-                .testTag("toggle_fullscreen_button"),
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = Color(0x990B111C),
-                contentColor = Color.White
-            )
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = if (isFullscreen) {
-                    Icons.Filled.FullscreenExit
-                } else {
-                    Icons.Filled.Fullscreen
-                },
-                contentDescription = if (isFullscreen) "خروج از تمام‌صفحه" else "نمایش تمام‌صفحه"
-            )
+            if (isFullscreen) {
+                FilledTonalIconButton(
+                    onClick = onToggleOrientation,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("toggle_landscape_button"),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (isLandscapeForced) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            Color(0x990B111C)
+                        },
+                        contentColor = if (isLandscapeForced) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            Color.White
+                        }
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ScreenRotation,
+                        contentDescription = "چرخش افقی / عمودی"
+                    )
+                }
+            }
+
+            // Fullscreen toggle button
+            FilledTonalIconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("toggle_fullscreen_button"),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = Color(0x990B111C),
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) {
+                        Icons.Filled.FullscreenExit
+                    } else {
+                        Icons.Filled.Fullscreen
+                    },
+                    contentDescription = if (isFullscreen) "خروج از تمام‌صفحه" else "نمایش تمام‌صفحه"
+                )
+            }
         }
 
         // Live Subtitle / Dubbing Caption Overlay

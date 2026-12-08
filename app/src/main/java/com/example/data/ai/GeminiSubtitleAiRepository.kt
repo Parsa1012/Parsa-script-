@@ -21,7 +21,7 @@ data class TranslationAiResult(
 
 /**
  * Orchestrates context-aware audio chunk transcription, live chunk dubbing translation,
- * colloquial subtitle translation, and connection testing via GeminiDirectClient.
+ * batched colloquial subtitle translation, and connection testing via GeminiDirectClient.
  */
 class GeminiSubtitleAiRepository(
     private val client: GeminiDirectClient = GeminiDirectClient()
@@ -196,8 +196,42 @@ class GeminiSubtitleAiRepository(
             )
         }
 
+        // Batch cues into chunks of 35 so long videos never hit output token truncation.
+        val batches = cues.chunked(TRANSLATION_BATCH_SIZE)
+        val updatedAll = mutableListOf<SubtitleCue>()
+        var lastTrace: FailoverTrace? = null
+
+        for (batch in batches) {
+            val previousContext = updatedAll.takeLast(3)
+            val batchResult = translateBatch(
+                batch = batch,
+                previousContext = previousContext,
+                targetLanguage = targetLanguage,
+                settings = settings,
+                onKeyOutcome = onKeyOutcome
+            ).getOrElse { return Result.failure(it) }
+
+            updatedAll.addAll(batchResult.cues)
+            lastTrace = batchResult.trace
+        }
+
+        return Result.success(
+            TranslationAiResult(
+                cues = updatedAll,
+                trace = lastTrace ?: FailoverTrace(modelUsed = "", keyLabel = "")
+            )
+        )
+    }
+
+    private suspend fun translateBatch(
+        batch: List<SubtitleCue>,
+        previousContext: List<SubtitleCue>,
+        targetLanguage: String,
+        settings: AiSettingsState,
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
+    ): Result<TranslationAiResult> {
         val inputLines = JSONArray().apply {
-            cues.forEach { cue ->
+            batch.forEach { cue ->
                 put(
                     JSONObject().apply {
                         put("index", cue.index)
@@ -207,6 +241,7 @@ class GeminiSubtitleAiRepository(
             }
         }
 
+        val contextBlock = buildPrecedingContextPrompt(previousContext)
         val prompt = """
             You are an expert film subtitle translator.
             Translate the following English dialogue lines into "$targetLanguage".
@@ -215,6 +250,7 @@ class GeminiSubtitleAiRepository(
             - Keep continuity across consecutive lines (pronouns, character tone, formal vs informal).
             - If translating to Persian, use authentic everyday Persian/Iranian conversational phrasing and idioms that fit the scene's emotion and context, while keeping each subtitle short and easy to read on screen.
             - Preserve every "index" accurately.
+            $contextBlock
             Input lines JSON:
             $inputLines
         """.trimIndent()
@@ -267,7 +303,7 @@ class GeminiSubtitleAiRepository(
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("responseSchema", schema)
-                    put("maxOutputTokens", 4096)
+                    put("maxOutputTokens", 8192)
                 }
             )
         }
@@ -278,15 +314,8 @@ class GeminiSubtitleAiRepository(
             requestBodyJson = requestJson,
             onKeyOutcome = onKeyOutcome
         ).mapCatching { output ->
-            val cleanJson = stripPossibleFences(output.text)
-            val root = JSONObject(cleanJson)
-            val arr = root.getJSONArray("translations")
-            val translatedByIndex = mutableMapOf<Int, String>()
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                translatedByIndex[item.getInt("index")] = item.getString("translatedText").trim()
-            }
-            val updated = cues.map { cue ->
+            val translatedByIndex = parseTranslationMap(output.text)
+            val updated = batch.map { cue ->
                 val newText = translatedByIndex[cue.index]
                 if (!newText.isNullOrBlank()) cue.copy(persianText = newText) else cue
             }
@@ -373,53 +402,96 @@ class GeminiSubtitleAiRepository(
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("responseSchema", schema)
-                    put("maxOutputTokens", 4096)
+                    put("maxOutputTokens", 8192)
                 }
             )
         }
     }
 
-    private fun parseChunkCues(
-        rawText: String,
-        chunkStartMs: Long,
-        chunkDurationMs: Long,
-        isDubMode: Boolean
-    ): List<SubtitleCue> {
-        val cleanJson = stripPossibleFences(rawText)
-        val root = JSONObject(cleanJson)
-        val arr = root.optJSONArray("cues") ?: return emptyList()
-        val result = mutableListOf<SubtitleCue>()
-        val targetField = if (isDubMode) "spokenDubText" else "translatedText"
+    companion object {
+        private const val TRANSLATION_BATCH_SIZE = 35
 
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val rawStart = obj.optLong("startOffsetMs", 0L).coerceIn(0L, chunkDurationMs)
-            val rawEnd = obj.optLong("endOffsetMs", (rawStart + 2_000L))
-                .coerceIn(rawStart + 400L, chunkDurationMs + 500L)
-            val english = obj.optString("englishText", "").trim()
-            val translated = obj.optString(targetField, "").trim().ifBlank { english }
-            if (english.isBlank() && translated.isBlank()) continue
+        fun extractJsonPayload(raw: String): String {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
 
-            result.add(
-                SubtitleCue(
-                    index = i + 1,
-                    startTimeMs = chunkStartMs + rawStart,
-                    endTimeMs = chunkStartMs + rawEnd,
-                    englishText = english,
-                    persianText = translated
-                )
-            )
+            val objStart = trimmed.indexOf('{')
+            val arrStart = trimmed.indexOf('[')
+            val start = when {
+                objStart >= 0 && arrStart >= 0 -> minOf(objStart, arrStart)
+                objStart >= 0 -> objStart
+                arrStart >= 0 -> arrStart
+                else -> return trimmed
+            }
+            val openChar = trimmed[start]
+            val closeChar = if (openChar == '{') '}' else ']'
+            val end = trimmed.lastIndexOf(closeChar)
+            return if (end > start) trimmed.substring(start, end + 1) else trimmed.substring(start)
         }
-        return result
-    }
 
-    private fun stripPossibleFences(raw: String): String {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("```")) return trimmed
-        return trimmed
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
+        fun parseChunkCues(
+            rawText: String,
+            chunkStartMs: Long,
+            chunkDurationMs: Long,
+            isDubMode: Boolean
+        ): List<SubtitleCue> {
+            val cleanJson = extractJsonPayload(rawText)
+            val arr: JSONArray = if (cleanJson.startsWith("[")) {
+                JSONArray(cleanJson)
+            } else {
+                val root = JSONObject(cleanJson)
+                root.optJSONArray("cues") ?: return emptyList()
+            }
+
+            val result = mutableListOf<SubtitleCue>()
+            val targetField = if (isDubMode) "spokenDubText" else "translatedText"
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val rawStart = obj.optLong("startOffsetMs", 0L).coerceIn(0L, chunkDurationMs)
+                val rawEnd = obj.optLong("endOffsetMs", (rawStart + 2_000L))
+                    .coerceIn(rawStart + 400L, chunkDurationMs + 500L)
+                val english = obj.optString("englishText", "").trim()
+                val translated = obj.optString(targetField, "").trim()
+                    .ifBlank { obj.optString("translatedText", "").trim() }
+                    .ifBlank { obj.optString("spokenDubText", "").trim() }
+                    .ifBlank { english }
+                if (english.isBlank() && translated.isBlank()) continue
+
+                result.add(
+                    SubtitleCue(
+                        index = i + 1,
+                        startTimeMs = chunkStartMs + rawStart,
+                        endTimeMs = chunkStartMs + rawEnd,
+                        englishText = english,
+                        persianText = translated
+                    )
+                )
+            }
+            return result
+        }
+
+        fun parseTranslationMap(rawText: String): Map<Int, String> {
+            val cleanJson = extractJsonPayload(rawText)
+            val arr: JSONArray = if (cleanJson.startsWith("[")) {
+                JSONArray(cleanJson)
+            } else {
+                val root = JSONObject(cleanJson)
+                root.optJSONArray("translations") ?: return emptyMap()
+            }
+            val map = mutableMapOf<Int, String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val idx = item.optInt("index", -1)
+                val text = item.optString("translatedText", "").trim()
+                if (idx >= 0 && text.isNotBlank()) {
+                    map[idx] = text
+                }
+            }
+            return map
+        }
     }
 }

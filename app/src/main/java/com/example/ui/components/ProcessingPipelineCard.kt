@@ -45,6 +45,7 @@ import com.example.model.ProcessingUiState
 fun ProcessingPipelineCard(
     hasVideoSelected: Boolean,
     processingState: ProcessingUiState,
+    batchProgressText: String? = null,
     onStartProcessing: () -> Unit,
     onCancelProcessing: () -> Unit,
     modifier: Modifier = Modifier
@@ -106,6 +107,14 @@ fun ProcessingPipelineCard(
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
+                        if (!batchProgressText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = batchProgressText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Spacer(modifier = Modifier.height(14.dp))
 
                         val pipelineStages = listOf(
