@@ -1,0 +1,6 @@
+{
+  "name": "زیرنویس‌یار",
+  "description": "اپلیکیشن اندرویدی استخراج گفتار انگلیسی از ویدیو، ترجمه روان به فارسی و ساخت فایل استاندارد زیرنویس SRT",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

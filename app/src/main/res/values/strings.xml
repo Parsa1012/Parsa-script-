@@ -1,0 +1,39 @@
+<resources>
+    <string name="app_name">زیرنویس‌یار</string>
+    <string name="app_subtitle">استخراج هوشمند گفتار انگلیسی و ساخت زیرنویس فارسی SRT</string>
+
+    <string name="notice_firebase_required_title">حالت پیش‌نمایش نمونه (نیازمند Firebase)</string>
+    <string name="notice_firebase_required_body">اتصال به هوش مصنوعی ابری Gemini در این محیط نیازمند فعال‌سازی Firebase AI Logic است. در حال حاضر، خروجی زیرنویس به‌صورت نمونه آزمایشی تولید می‌شود تا تمام مراحل زمان‌بندی، پیش‌نمایش، ذخیره و اشتراک‌گذاری فایل SRT قابل بررسی باشد.</string>
+
+    <string name="step_video_pick_title">۱. انتخاب فایل ویدیوی انگلیسی</string>
+    <string name="pick_from_gallery">انتخاب از گالری</string>
+    <string name="pick_from_files">انتخاب از فایل‌ها</string>
+    <string name="change_video">تغییر ویدیو</string>
+    <string name="no_video_selected">هنوز ویدیویی انتخاب نشده است. یک فایل ویدیویی انگلیسی را از حافظه گوشی انتخاب کنید.</string>
+
+    <string name="start_processing">شروع استخراج و ساخت زیرنویس</string>
+    <string name="processing_cancel">لغو پردازش</string>
+    <string name="stage_preparing">آماده‌سازی و بررسی فایل ویدیو</string>
+    <string name="stage_extracting">استخراج گفتار انگلیسی با زمان‌بندی دقیق</string>
+    <string name="stage_translating">ترجمه روان و مناسب زیرنویس به فارسی</string>
+    <string name="stage_building">ساخت و قالب‌بندی استاندارد فایل SRT</string>
+    <string name="stage_completed">فایل زیرنویس SRT آماده است</string>
+
+    <string name="preview_title">پیش‌نمایش زیرنویس فارسی</string>
+    <string name="preview_mode_cards">کارت‌های زمان‌بندی</string>
+    <string name="preview_mode_raw">کد خام SRT</string>
+    <string name="edit_cue_label">ویرایش متن فارسی</string>
+    <string name="copy_srt">کپی متن SRT</string>
+    <string name="copied_srt_message">متن کامل SRT در حافظه کپی شد.</string>
+
+    <string name="save_srt_button">ذخیره فایل .srt</string>
+    <string name="share_srt_button">اشتراک‌گذاری</string>
+    <string name="save_success_downloads">فایل در پوشه Downloads ذخیره شد: %1$s</string>
+    <string name="save_success_custom">فایل زیرنویس با موفقیت ذخیره شد.</string>
+
+    <string name="error_no_video">لطفاً ابتدا یک فایل ویدیویی انتخاب کنید.</string>
+    <string name="error_empty_output">خروجی زیرنویس خالی است. لطفاً دوباره تلاش کنید.</string>
+    <string name="error_video_read">امکان خواندن اطلاعات فایل ویدیویی وجود ندارد.</string>
+    <string name="error_storage">خطا در ذخیره‌سازی فایل زیرنویس: %1$s</string>
+    <string name="error_share">امکان باز کردن منوی اشتراک‌گذاری وجود ندارد.</string>
+</resources>

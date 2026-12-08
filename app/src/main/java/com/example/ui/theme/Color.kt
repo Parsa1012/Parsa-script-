@@ -1,0 +1,43 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Cinema Studio Dark Palette
+val DarkBackground = Color(0xFF0B111C)
+val DarkSurface = Color(0xFF111927)
+val DarkSurfaceVariant = Color(0xFF1B263B)
+val DarkPrimary = Color(0xFFFBBF24)
+val DarkOnPrimary = Color(0xFF1F1602)
+val DarkPrimaryContainer = Color(0xFF3E2D08)
+val DarkOnPrimaryContainer = Color(0xFFFDE68A)
+val DarkSecondary = Color(0xFF2DD4BF)
+val DarkOnSecondary = Color(0xFF042F2E)
+val DarkSecondaryContainer = Color(0xFF103A3A)
+val DarkOnSecondaryContainer = Color(0xFF99F6E4)
+val DarkOnBackground = Color(0xFFF1F5F9)
+val DarkOnSurface = Color(0xFFF1F5F9)
+val DarkOnSurfaceVariant = Color(0xFF94A3B8)
+val DarkOutline = Color(0xFF334155)
+val DarkError = Color(0xFFFB7185)
+val DarkErrorContainer = Color(0xFF4C0519)
+val DarkOnErrorContainer = Color(0xFFFFE4E6)
+
+// Warm Editorial Studio Light Palette
+val LightBackground = Color(0xFFFAF8F5)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFF1ECE4)
+val LightPrimary = Color(0xFFB45309)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFFEF3C7)
+val LightOnPrimaryContainer = Color(0xFF451A03)
+val LightSecondary = Color(0xFF0F766E)
+val LightOnSecondary = Color(0xFFFFFFFF)
+val LightSecondaryContainer = Color(0xFFCCFBF1)
+val LightOnSecondaryContainer = Color(0xFF134E4A)
+val LightOnBackground = Color(0xFF0F172A)
+val LightOnSurface = Color(0xFF0F172A)
+val LightOnSurfaceVariant = Color(0xFF475569)
+val LightOutline = Color(0xFFCBD5E1)
+val LightError = Color(0xFFBE123C)
+val LightErrorContainer = Color(0xFFFFE4E6)
+val LightOnErrorContainer = Color(0xFF881337)
