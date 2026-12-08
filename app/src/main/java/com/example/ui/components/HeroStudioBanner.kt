@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,17 +30,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 
 @Composable
-fun HeroStudioBanner(modifier: Modifier = Modifier) {
+fun HeroStudioBanner(
+    activeApiKeysCount: Int,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(168.dp)
+            .height(172.dp)
             .clip(RoundedCornerShape(22.dp))
     ) {
         Image(
@@ -54,7 +62,7 @@ fun HeroStudioBanner(modifier: Modifier = Modifier) {
                     Brush.verticalGradient(
                         colors = listOf(
                             Color(0x990B111C),
-                            Color(0xE60B111C)
+                            Color(0xEA0B111C)
                         )
                     )
                 )
@@ -63,28 +71,54 @@ fun HeroStudioBanner(modifier: Modifier = Modifier) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(18.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(50.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Subtitles,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (activeApiKeysCount > 0) {
+                                "$activeApiKeysCount کلید فعال • SRT و دوبله زنده"
+                            } else {
+                                "نیازمند ثبت کلید API در تنظیمات"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                FilledTonalIconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("open_settings_button"),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = Color(0xAA1E293B),
+                        contentColor = Color.White
+                    )
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Subtitles,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "خروجی استاندارد SRT",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = "تنظیمات کلیدهای API و مدل‌ها"
                     )
                 }
             }
@@ -97,7 +131,7 @@ fun HeroStudioBanner(modifier: Modifier = Modifier) {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.app_subtitle),
+                    text = "پخش ویدیو با زیرنویس هم‌زمان، دوبله زنده تکه به تکه و خروجی استاندارد SRT",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFE2E8F0)
                 )

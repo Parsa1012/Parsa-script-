@@ -1,18 +1,23 @@
 package com.example.ui.viewmodel
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.ai.PlaceholderSubtitleAiRepository
-import com.example.data.ai.SubtitleAiRepository
+import com.example.data.ai.GeminiSubtitleAiRepository
+import com.example.data.media.AudioChunkExtractor
+import com.example.data.settings.AiSettingsStore
 import com.example.data.srt.SaveOutcome
 import com.example.data.srt.SrtFileStorage
 import com.example.data.srt.SrtFormatter
 import com.example.data.srt.VideoInspector
+import com.example.model.AiTaskType
+import com.example.model.LiveWatchMode
 import com.example.model.PreviewMode
 import com.example.model.ProcessingStage
 import com.example.model.ProcessingUiState
+import com.example.model.SubtitleCue
 import com.example.model.SubtitleStudioUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -24,27 +29,131 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface SubtitleSideEffect {
     data class ShowMessage(val message: String) : SubtitleSideEffect
     data class LaunchSafSave(val suggestedFileName: String) : SubtitleSideEffect
     data class LaunchShareSheet(val contentUri: Uri, val fileName: String) : SubtitleSideEffect
+    data object PauseVideo : SubtitleSideEffect
+    data object ResumeVideo : SubtitleSideEffect
 }
 
 class SubtitleViewModel(
-    private val aiRepository: SubtitleAiRepository = PlaceholderSubtitleAiRepository()
-) : ViewModel() {
+    application: Application
+) : AndroidViewModel(application) {
+
+    private val settingsStore = AiSettingsStore(application.applicationContext)
+    private val geminiRepo = GeminiSubtitleAiRepository()
 
     private val _uiState = MutableStateFlow(SubtitleStudioUiState())
     val uiState: StateFlow<SubtitleStudioUiState> = _uiState.asStateFlow()
 
-    private val _sideEffects = MutableSharedFlow<SubtitleSideEffect>(extraBufferCapacity = 4)
+    private val _sideEffects = MutableSharedFlow<SubtitleSideEffect>(extraBufferCapacity = 8)
     val sideEffects: SharedFlow<SubtitleSideEffect> = _sideEffects.asSharedFlow()
 
-    private var processingJob: Job? = null
+    private var batchJob: Job? = null
+    private var liveChunkJob: Job? = null
+    private var prefetchJob: Job? = null
+    private val chunkMutex = Mutex()
+    private val inFlightChunks = mutableSetOf<Int>()
+
+    init {
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { settings ->
+                _uiState.update { it.copy(aiSettings = settings) }
+            }
+        }
+    }
+
+    fun openSettings() {
+        _uiState.update { it.copy(showSettingsDialog = true, connectionTestResult = null) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettingsDialog = false) }
+    }
+
+    fun addApiKey(label: String, key: String) {
+        viewModelScope.launch {
+            settingsStore.addApiKey(label, key)
+        }
+    }
+
+    fun removeApiKey(id: String) {
+        viewModelScope.launch {
+            settingsStore.removeApiKey(id)
+        }
+    }
+
+    fun toggleApiKey(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.toggleApiKey(id, enabled)
+        }
+    }
+
+    fun moveApiKey(id: String, direction: Int) {
+        viewModelScope.launch {
+            settingsStore.moveApiKey(id, direction)
+        }
+    }
+
+    fun updateModelsForTask(task: AiTaskType, models: List<String>) {
+        viewModelScope.launch {
+            settingsStore.setModelsForTask(task, models)
+        }
+    }
+
+    fun setAutoFailover(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoFailover(enabled)
+        }
+    }
+
+    fun setTargetLanguage(language: String) {
+        viewModelScope.launch {
+            settingsStore.setTargetLanguage(language)
+        }
+    }
+
+    fun setChunkDurationSeconds(seconds: Int) {
+        viewModelScope.launch {
+            settingsStore.setChunkDurationSec(seconds)
+        }
+    }
+
+    fun testAiConnection() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true, connectionTestResult = null) }
+            val result = geminiRepo.testConnection(
+                settings = _uiState.value.aiSettings,
+                onKeyStatusUpdate = { id, status, msg ->
+                    settingsStore.updateKeyStatus(id, status, msg)
+                }
+            )
+            result.onSuccess { trace ->
+                val switchSuffix = trace.switchedInfo?.let { " ($it)" }.orEmpty()
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        lastFailoverTrace = trace,
+                        connectionTestResult = "اتصال موفق با ${trace.modelUsed} و ${trace.keyLabel}$switchSuffix"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionTestResult = err.message ?: "خطا در برقراری ارتباط با Gemini"
+                    )
+                }
+            }
+        }
+    }
 
     fun onVideoSelected(context: Context, uri: Uri) {
-        processingJob?.cancel()
+        cancelAllWork()
         viewModelScope.launch {
             VideoInspector.inspect(context.applicationContext, uri)
                 .onSuccess { metadata ->
@@ -52,6 +161,13 @@ class SubtitleViewModel(
                         it.copy(
                             selectedVideo = metadata,
                             processingState = ProcessingUiState.Idle,
+                            liveWatchMode = LiveWatchMode.NORMAL,
+                            isChunkBuffering = false,
+                            bufferingMessage = null,
+                            activeSubtitleText = null,
+                            activeEnglishText = null,
+                            bufferedChunkIndices = emptySet(),
+                            liveCues = emptyList(),
                             lastSavedFileName = null
                         )
                     }
@@ -66,8 +182,375 @@ class SubtitleViewModel(
         }
     }
 
-    fun startProcessing() {
-        val video = _uiState.value.selectedVideo
+    fun setLiveWatchMode(mode: LiveWatchMode, currentPositionMs: Long) {
+        if (_uiState.value.selectedVideo == null) {
+            _sideEffects.tryEmit(SubtitleSideEffect.ShowMessage("لطفاً ابتدا یک ویدیو انتخاب کنید."))
+            return
+        }
+
+        if (mode != LiveWatchMode.NORMAL &&
+            _uiState.value.aiSettings.apiKeys.none { it.enabled && it.key.isNotBlank() }
+        ) {
+            _sideEffects.tryEmit(
+                SubtitleSideEffect.ShowMessage(
+                    "ابتدا از بخش تنظیمات حداقل یک کلید Google AI API اضافه کنید."
+                )
+            )
+            openSettings()
+            return
+        }
+
+        val previousMode = _uiState.value.liveWatchMode
+        liveChunkJob?.cancel()
+        prefetchJob?.cancel()
+        inFlightChunks.clear()
+
+        // If switching between LIVE_TRANSCRIBE and LIVE_DUB, clear buffered chunk indices
+        // so the new mode fetches specialized transcription/dubbing cues cleanly.
+        val shouldResetBuffer = previousMode != mode && mode != LiveWatchMode.NORMAL
+
+        _uiState.update {
+            it.copy(
+                liveWatchMode = mode,
+                isChunkBuffering = false,
+                bufferingMessage = null,
+                bufferedChunkIndices = if (shouldResetBuffer) emptySet() else it.bufferedChunkIndices
+            )
+        }
+
+        if (mode != LiveWatchMode.NORMAL) {
+            ensureChunkReadyForPlayback(positionMs = currentPositionMs, forceImmediate = true)
+        }
+    }
+
+    /**
+     * Called periodically (~250ms) while watching the video.
+     * - Updates active on-screen subtitle / dubbing cue for current playback timestamp.
+     * - Pauses video and loads ahead if current chunk isn't ready yet.
+     * - Prefetches next chunk silently while watching so playback stays uninterrupted.
+     */
+    fun onPlayerPositionTick(positionMs: Long, isPlaying: Boolean): SubtitleCue? {
+        val state = _uiState.value
+        val cuesToDisplay = state.liveCues.ifEmpty {
+            (state.processingState as? ProcessingUiState.Ready)?.cues.orEmpty()
+        }
+
+        val matchingCue = cuesToDisplay.firstOrNull { cue ->
+            positionMs in cue.startTimeMs..cue.endTimeMs
+        }
+
+        val newFa = matchingCue?.persianText
+        val newEn = matchingCue?.englishText
+        if (newFa != state.activeSubtitleText || newEn != state.activeEnglishText) {
+            _uiState.update {
+                it.copy(activeSubtitleText = newFa, activeEnglishText = newEn)
+            }
+        }
+
+        if (state.liveWatchMode != LiveWatchMode.NORMAL && state.selectedVideo != null) {
+            val chunkDurationMs = state.aiSettings.chunkDurationSec * 1000L
+            val currentChunkIdx = (positionMs / chunkDurationMs).toInt().coerceAtLeast(0)
+
+            if (currentChunkIdx !in state.bufferedChunkIndices) {
+                if (isPlaying || !state.isChunkBuffering) {
+                    ensureChunkReadyForPlayback(positionMs = positionMs, forceImmediate = true)
+                }
+            } else {
+                val chunkEndMs = (currentChunkIdx + 1) * chunkDurationMs
+                val videoDurationMs = state.selectedVideo.durationMs
+                val hasNextChunk = videoDurationMs <= 0L || chunkEndMs < videoDurationMs
+                if (hasNextChunk && (currentChunkIdx + 1) !in state.bufferedChunkIndices) {
+                    prefetchNextChunk(currentChunkIdx + 1)
+                }
+            }
+        }
+
+        return matchingCue
+    }
+
+    private fun ensureChunkReadyForPlayback(positionMs: Long, forceImmediate: Boolean) {
+        val state = _uiState.value
+        val video = state.selectedVideo ?: return
+        val mode = state.liveWatchMode
+        if (mode == LiveWatchMode.NORMAL) return
+
+        val chunkDurationMs = state.aiSettings.chunkDurationSec * 1000L
+        val chunkIndex = (positionMs / chunkDurationMs).toInt().coerceAtLeast(0)
+        if (chunkIndex in state.bufferedChunkIndices) return
+        if (!forceImmediate && liveChunkJob?.isActive == true) return
+
+        liveChunkJob?.cancel()
+        liveChunkJob = viewModelScope.launch {
+            _sideEffects.tryEmit(SubtitleSideEffect.PauseVideo)
+
+            val chunkStartMs = chunkIndex * chunkDurationMs
+            val videoDuration = video.durationMs
+            val chunkEndMs = if (videoDuration > 0L) {
+                (chunkStartMs + chunkDurationMs).coerceAtMost(videoDuration)
+            } else {
+                chunkStartMs + chunkDurationMs
+            }
+
+            if (chunkEndMs <= chunkStartMs) {
+                _uiState.update { it.copy(isChunkBuffering = false, bufferingMessage = null) }
+                _sideEffects.tryEmit(SubtitleSideEffect.ResumeVideo)
+                return@launch
+            }
+
+            val actionLabel = if (mode == LiveWatchMode.LIVE_DUB) {
+                "در حال دوبله زنده قطعه"
+            } else {
+                "در حال ساخت زیرنویس قطعه"
+            }
+            _uiState.update {
+                it.copy(
+                    isChunkBuffering = true,
+                    bufferingMessage = "$actionLabel ${SrtFormatter.formatDurationReadable(chunkStartMs)} تا ${SrtFormatter.formatDurationReadable(chunkEndMs)}..."
+                )
+            }
+
+            val result = processSingleChunk(
+                videoUri = video.uri,
+                chunkIndex = chunkIndex,
+                startMs = chunkStartMs,
+                endMs = chunkEndMs,
+                mode = mode
+            )
+
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isChunkBuffering = false,
+                        bufferingMessage = null
+                    )
+                }
+                _sideEffects.tryEmit(SubtitleSideEffect.ResumeVideo)
+
+                // Immediately prefetch the upcoming chunk in the background!
+                val nextStartMs = (chunkIndex + 1) * chunkDurationMs
+                if (videoDuration <= 0L || nextStartMs < videoDuration) {
+                    prefetchNextChunk(chunkIndex + 1)
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isChunkBuffering = false,
+                        bufferingMessage = null,
+                        liveWatchMode = LiveWatchMode.NORMAL,
+                        processingState = ProcessingUiState.Error(
+                            error.message ?: "خطا در پردازش زنده ویدیو."
+                        )
+                    )
+                }
+                _sideEffects.tryEmit(
+                    SubtitleSideEffect.ShowMessage(
+                        error.message ?: "خطا در پردازش زنده ویدیو."
+                    )
+                )
+            }
+        }
+    }
+
+    private fun prefetchNextChunk(nextChunkIndex: Int) {
+        val state = _uiState.value
+        val video = state.selectedVideo ?: return
+        val mode = state.liveWatchMode
+        if (mode == LiveWatchMode.NORMAL) return
+        if (nextChunkIndex in state.bufferedChunkIndices) return
+        if (prefetchJob?.isActive == true) return
+
+        val chunkDurationMs = state.aiSettings.chunkDurationSec * 1000L
+        val startMs = nextChunkIndex * chunkDurationMs
+        val endMs = if (video.durationMs > 0L) {
+            (startMs + chunkDurationMs).coerceAtMost(video.durationMs)
+        } else {
+            startMs + chunkDurationMs
+        }
+        if (endMs <= startMs) return
+
+        prefetchJob = viewModelScope.launch {
+            processSingleChunk(
+                videoUri = video.uri,
+                chunkIndex = nextChunkIndex,
+                startMs = startMs,
+                endMs = endMs,
+                mode = mode
+            )
+        }
+    }
+
+    private suspend fun processSingleChunk(
+        videoUri: Uri,
+        chunkIndex: Int,
+        startMs: Long,
+        endMs: Long,
+        mode: LiveWatchMode
+    ): Result<Unit> {
+        val shouldRun = chunkMutex.withLock {
+            if (chunkIndex in _uiState.value.bufferedChunkIndices || chunkIndex in inFlightChunks) {
+                false
+            } else {
+                inFlightChunks.add(chunkIndex)
+                true
+            }
+        }
+        if (!shouldRun) return Result.success(Unit)
+
+        return try {
+            val chunkPayload = AudioChunkExtractor.extractChunk(
+                context = getApplication<Application>().applicationContext,
+                videoUri = videoUri,
+                startMs = startMs,
+                endMs = endMs
+            ).getOrElse { return Result.failure(it) }
+
+            val currentSettings = _uiState.value.aiSettings
+            val aiResult = if (mode == LiveWatchMode.LIVE_DUB) {
+                geminiRepo.liveDubAudioChunk(
+                    chunk = chunkPayload,
+                    targetLanguage = currentSettings.targetLanguage,
+                    settings = currentSettings,
+                    onKeyStatusUpdate = { id, status, msg ->
+                        settingsStore.updateKeyStatus(id, status, msg)
+                    }
+                )
+            } else {
+                geminiRepo.transcribeAudioChunk(
+                    chunk = chunkPayload,
+                    targetLanguage = currentSettings.targetLanguage,
+                    settings = currentSettings,
+                    onKeyStatusUpdate = { id, status, msg ->
+                        settingsStore.updateKeyStatus(id, status, msg)
+                    }
+                )
+            }
+
+            aiResult.map { chunkOut ->
+                mergeChunkCues(
+                    chunkIndex = chunkIndex,
+                    chunkStartMs = startMs,
+                    chunkEndMs = endMs,
+                    newCues = chunkOut.cues,
+                    trace = chunkOut.trace
+                )
+            }
+        } finally {
+            chunkMutex.withLock {
+                inFlightChunks.remove(chunkIndex)
+            }
+        }
+    }
+
+    private fun mergeChunkCues(
+        chunkIndex: Int,
+        chunkStartMs: Long,
+        chunkEndMs: Long,
+        newCues: List<SubtitleCue>,
+        trace: com.example.model.FailoverTrace
+    ) {
+        _uiState.update { state ->
+            val retained = state.liveCues.filter { existing ->
+                existing.startTimeMs < chunkStartMs || existing.startTimeMs >= chunkEndMs
+            }
+            val merged = (retained + newCues)
+                .sortedBy { it.startTimeMs }
+                .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+
+            val rawSrt = SrtFormatter.formatCuesToSrt(merged)
+            val nextReady = if (merged.isNotEmpty()) {
+                ProcessingUiState.Ready(
+                    cues = merged,
+                    rawSrt = rawSrt,
+                    isSamplePlaceholder = false
+                )
+            } else {
+                state.processingState
+            }
+
+            state.copy(
+                liveCues = merged,
+                bufferedChunkIndices = state.bufferedChunkIndices + chunkIndex,
+                lastFailoverTrace = trace,
+                processingState = nextReady
+            )
+        }
+    }
+
+    /**
+     * Translates already-transcribed cues into the user's selected target language
+     * (default: colloquial fluent Persian with Iranian idioms) using Gemini 3.5 Flash priority chain.
+     */
+    fun translateTranscribedSubtitlesToTargetLanguage(targetLanguage: String) {
+        val currentState = _uiState.value
+        val sourceCues = currentState.liveCues.ifEmpty {
+            (currentState.processingState as? ProcessingUiState.Ready)?.cues.orEmpty()
+        }
+        if (sourceCues.isEmpty()) {
+            _sideEffects.tryEmit(
+                SubtitleSideEffect.ShowMessage(
+                    "هنوز متنی ترنسکرایب نشده است. ابتدا بخشی از ویدیو را ترنسکرایب کنید."
+                )
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            settingsStore.setTargetLanguage(targetLanguage)
+            _uiState.update {
+                it.copy(
+                    isTranslatingCues = true,
+                    // Switch out of dubbing if user prefers reading translated subtitles!
+                    liveWatchMode = if (it.liveWatchMode == LiveWatchMode.LIVE_DUB) {
+                        LiveWatchMode.LIVE_TRANSCRIBE
+                    } else {
+                        it.liveWatchMode
+                    }
+                )
+            }
+
+            val result = geminiRepo.translateCuesColloquial(
+                cues = sourceCues,
+                targetLanguage = targetLanguage,
+                settings = _uiState.value.aiSettings,
+                onKeyStatusUpdate = { id, status, msg ->
+                    settingsStore.updateKeyStatus(id, status, msg)
+                }
+            )
+
+            result.onSuccess { translated ->
+                val rawSrt = SrtFormatter.formatCuesToSrt(translated.cues)
+                _uiState.update {
+                    it.copy(
+                        isTranslatingCues = false,
+                        liveCues = translated.cues,
+                        lastFailoverTrace = translated.trace,
+                        processingState = ProcessingUiState.Ready(
+                            cues = translated.cues,
+                            rawSrt = rawSrt,
+                            isSamplePlaceholder = false
+                        )
+                    )
+                }
+                _sideEffects.tryEmit(
+                    SubtitleSideEffect.ShowMessage(
+                        "زیرنویس‌ها با لحن روان به «$targetLanguage» ترجمه شدند (${translated.trace.modelUsed})."
+                    )
+                )
+            }.onFailure { err ->
+                _uiState.update { it.copy(isTranslatingCues = false) }
+                _sideEffects.tryEmit(
+                    SubtitleSideEffect.ShowMessage(err.message ?: "خطا در ترجمه زیرنویس.")
+                )
+            }
+        }
+    }
+
+    /**
+     * Full-file batch SRT generation across the entire video chunk by chunk.
+     */
+    fun startFullFileProcessing() {
+        val state = _uiState.value
+        val video = state.selectedVideo
         if (video == null) {
             val msg = "لطفاً ابتدا یک فایل ویدیویی انگلیسی انتخاب کنید."
             _uiState.update { it.copy(processingState = ProcessingUiState.Error(msg)) }
@@ -75,8 +558,18 @@ class SubtitleViewModel(
             return
         }
 
-        processingJob?.cancel()
-        processingJob = viewModelScope.launch {
+        if (state.aiSettings.apiKeys.none { it.enabled && it.key.isNotBlank() }) {
+            _sideEffects.tryEmit(
+                SubtitleSideEffect.ShowMessage(
+                    "ابتدا از بخش تنظیمات حداقل یک کلید Google AI API اضافه کنید."
+                )
+            )
+            openSettings()
+            return
+        }
+
+        batchJob?.cancel()
+        batchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     processingState = ProcessingUiState.Processing(ProcessingStage.PREPARING_VIDEO),
@@ -85,58 +578,107 @@ class SubtitleViewModel(
             }
 
             try {
-                val cuesResult = aiRepository.extractAndTranslate(video) { stage ->
+                val chunkDurationMs = state.aiSettings.chunkDurationSec * 1000L
+                val totalDurationMs = if (video.durationMs > 0L) video.durationMs else chunkDurationMs
+                val chunkCount = ((totalDurationMs + chunkDurationMs - 1) / chunkDurationMs)
+                    .toInt()
+                    .coerceAtLeast(1)
+
+                val allCues = mutableListOf<SubtitleCue>()
+                var lastTrace: com.example.model.FailoverTrace? = null
+
+                for (chunkIdx in 0 until chunkCount) {
+                    val startMs = chunkIdx * chunkDurationMs
+                    val endMs = (startMs + chunkDurationMs).coerceAtMost(totalDurationMs)
+
                     _uiState.update {
-                        it.copy(processingState = ProcessingUiState.Processing(stage))
+                        it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.EXTRACTING_SPEECH))
                     }
+
+                    val chunkPayload = AudioChunkExtractor.extractChunk(
+                        context = getApplication<Application>().applicationContext,
+                        videoUri = video.uri,
+                        startMs = startMs,
+                        endMs = endMs
+                    ).getOrElse { err ->
+                        throw err
+                    }
+
+                    _uiState.update {
+                        it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.TRANSLATING_PERSIAN))
+                    }
+
+                    val chunkRes = geminiRepo.transcribeAudioChunk(
+                        chunk = chunkPayload,
+                        targetLanguage = _uiState.value.aiSettings.targetLanguage,
+                        settings = _uiState.value.aiSettings,
+                        onKeyStatusUpdate = { id, status, msg ->
+                            settingsStore.updateKeyStatus(id, status, msg)
+                        }
+                    ).getOrElse { err ->
+                        throw err
+                    }
+
+                    allCues.addAll(chunkRes.cues)
+                    lastTrace = chunkRes.trace
                 }
 
-                cuesResult.onSuccess { cues ->
+                _uiState.update {
+                    it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.BUILDING_SRT))
+                }
+
+                val indexedCues = allCues
+                    .sortedBy { it.startTimeMs }
+                    .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+
+                val rawSrt = SrtFormatter.formatCuesToSrt(indexedCues)
+                if (rawSrt.isBlank()) {
                     _uiState.update {
                         it.copy(
-                            processingState = ProcessingUiState.Processing(
-                                ProcessingStage.BUILDING_SRT
+                            processingState = ProcessingUiState.Error(
+                                "گفتاری در این ویدیو شناسایی نشد یا خروجی زیرنویس خالی بود."
                             )
                         )
                     }
-
-                    val rawSrt = SrtFormatter.formatCuesToSrt(cues)
-                    if (rawSrt.isBlank()) {
-                        _uiState.update {
-                            it.copy(
-                                processingState = ProcessingUiState.Error(
-                                    "خروجی زیرنویس خالی است. لطفاً ویدیوی دیگری را امتحان کنید."
-                                )
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            liveCues = indexedCues,
+                            lastFailoverTrace = lastTrace,
+                            bufferedChunkIndices = (0 until chunkCount).toSet(),
+                            processingState = ProcessingUiState.Ready(
+                                cues = indexedCues,
+                                rawSrt = rawSrt,
+                                isSamplePlaceholder = false
                             )
-                        }
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                processingState = ProcessingUiState.Ready(
-                                    cues = cues,
-                                    rawSrt = rawSrt,
-                                    isSamplePlaceholder = !aiRepository.isLiveCloudEnabled
-                                )
-                            )
-                        }
+                        )
                     }
-                }.onFailure { error ->
-                    val msg = error.message ?: "خطا در ارتباط با سرویس پردازش زیرنویس."
-                    _uiState.update { it.copy(processingState = ProcessingUiState.Error(msg)) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = e.localizedMessage ?: "خطای غیرمنتظره در پردازش ویدیو."
+                val msg = e.localizedMessage ?: "خطا در استخراج و ترجمه زیرنویس ویدیو."
                 _uiState.update { it.copy(processingState = ProcessingUiState.Error(msg)) }
             }
         }
     }
 
     fun cancelProcessing() {
-        processingJob?.cancel()
-        processingJob = null
-        _uiState.update { it.copy(processingState = ProcessingUiState.Idle) }
+        cancelAllWork()
+        _uiState.update {
+            it.copy(
+                processingState = ProcessingUiState.Idle,
+                isChunkBuffering = false,
+                bufferingMessage = null
+            )
+        }
+    }
+
+    private fun cancelAllWork() {
+        batchJob?.cancel()
+        liveChunkJob?.cancel()
+        prefetchJob?.cancel()
+        inFlightChunks.clear()
     }
 
     fun setPreviewMode(mode: PreviewMode) {
@@ -153,6 +695,7 @@ class SubtitleViewModel(
         val rebuiltSrt = SrtFormatter.formatCuesToSrt(updatedCues)
         _uiState.update {
             it.copy(
+                liveCues = updatedCues,
                 processingState = current.copy(
                     cues = updatedCues,
                     rawSrt = rebuiltSrt
