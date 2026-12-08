@@ -1,4 +1,4 @@
-name: Build and Release Android APK (v1.0.0)
+name: Build and Release Android APK (v1.1.0)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build APK & Publish v1.0.0 Release
+    name: Test, Build APK & Publish v1.1.0 Release
     runs-on: ubuntu-latest
 
     steps:
@@ -30,6 +30,9 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Run JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.SrtFormatterTest" --tests "com.example.AiFailoverConfigTest" --tests "com.example.ExampleUnitTest" --no-daemon
 
       - name: Prepare signing keystore
         env:
@@ -66,18 +69,23 @@ jobs:
       - name: Rename APK for Release
         run: |
           mkdir -p dist
-          cp "${{ env.APK_PATH }}" "dist/ZirnevisYar-v1.0.0.apk"
+          cp "${{ env.APK_PATH }}" "dist/ZirnevisYar-v1.1.0.apk"
 
-      - name: Publish directly to GitHub Release v1.0.0 (no workflow artifacts)
+      - name: Publish directly to GitHub Release v1.1.0 (no workflow artifacts)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: "نسخه 1.0.0 - زیرنویس‌یار"
+          tag_name: v1.1.0
+          name: "نسخه 1.1.0 - زیرنویس‌یار"
           body: |
-            خروجی خودکار فایل APK اپلیکیشن اندرویدی زیرنویس‌یار (نسخه 1.0.0).
+            ## تغییرات نسخه 1.1.0 زیرنویس‌یار
+            - اتصال مستقیم به Google Gemini با پشتیبانی از مدل‌های `gemini-3.5-transcribe`، `gemini-4-live-translate` و `gemini-3.5-flash`
+            - پخش‌کننده ویدیو داخل برنامه (Media3 ExoPlayer) با قابلیت زیرنویس هم‌زمان و دوبله زنده تکه به تکه با توقف و ادامه خودکار
+            - ترجمه روان، محاوره‌ای و اصطلاحی زیرنویس‌ها با قابلیت انتخاب زبان مقصد
+            - تنظیمات پیشرفته برای ثبت چندین کلید API و لیست اولویت مدل‌ها با سوییچ خودکار هنگام خطا یا Rate Limit
+            - بهبود هماهنگی صوت دوبله زنده، جلوگیری از تکرار دیالوگ و حفظ روشنایی صفحه حین تماشا
           draft: false
           prerelease: false
           overwrite_files: true
-          files: dist/ZirnevisYar-v1.0.0.apk
+          files: dist/ZirnevisYar-v1.1.0.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

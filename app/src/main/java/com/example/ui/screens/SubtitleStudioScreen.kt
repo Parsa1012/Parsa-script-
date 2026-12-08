@@ -328,7 +328,8 @@ fun SubtitleStudioScreen(
                                 sideEffects = viewModel.sideEffects,
                                 onModeSelected = viewModel::setLiveWatchMode,
                                 onPositionTick = viewModel::onPlayerPositionTick,
-                                onTranslateCues = viewModel::translateTranscribedSubtitlesToTargetLanguage
+                                onTranslateCues = viewModel::translateTranscribedSubtitlesToTargetLanguage,
+                                onClearSubtitles = viewModel::clearBufferedSubtitles
                             )
                         }
                     }

@@ -674,6 +674,23 @@ class SubtitleViewModel(
         }
     }
 
+    fun clearBufferedSubtitles() {
+        cancelAllWork()
+        _uiState.update {
+            it.copy(
+                liveWatchMode = LiveWatchMode.NORMAL,
+                processingState = ProcessingUiState.Idle,
+                isChunkBuffering = false,
+                bufferingMessage = null,
+                activeSubtitleText = null,
+                activeEnglishText = null,
+                bufferedChunkIndices = emptySet(),
+                liveCues = emptyList(),
+                lastSavedFileName = null
+            )
+        }
+    }
+
     private fun cancelAllWork() {
         batchJob?.cancel()
         liveChunkJob?.cancel()

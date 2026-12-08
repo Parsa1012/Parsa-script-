@@ -3,11 +3,13 @@ package com.example.data.media
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.model.SubtitleCue
 import java.util.Locale
 
 /**
  * Speaks translated live-dubbing cues aloud in sync with video playback using Android TextToSpeech.
- * Gracefully degrades to subtitle-only display if a device lacks the target TTS voice pack.
+ * Deduplicates by stable cue timestamp/text key (not list index) so chunk merges never repeat speech,
+ * and maps target languages to matching TTS locales.
  */
 class LiveDubbingSpeaker(
     context: Context,
@@ -15,16 +17,13 @@ class LiveDubbingSpeaker(
 ) {
     private var tts: TextToSpeech? = null
     private var isReady = false
-    private var lastSpokenCueIndex: Int = -1
+    private var lastSpokenCueKey: String? = null
+    private var currentLocale: Locale = Locale.forLanguageTag("fa-IR")
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val faLocale = Locale("fa", "IR")
-                val res = tts?.setLanguage(faLocale)
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.getDefault())
-                }
+                applyLocale(currentLocale)
                 tts?.setSpeechRate(1.08f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -45,20 +44,47 @@ class LiveDubbingSpeaker(
         }
     }
 
-    fun speakCueIfNew(cueIndex: Int, text: String) {
-        if (!isReady || text.isBlank() || cueIndex == lastSpokenCueIndex) return
-        lastSpokenCueIndex = cueIndex
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dub_cue_$cueIndex")
+    fun updateLanguage(targetLanguage: String) {
+        val lower = targetLanguage.lowercase(Locale.US)
+        val locale = when {
+            "عربی" in targetLanguage || "arabic" in lower -> Locale.forLanguageTag("ar")
+            "ترکی" in targetLanguage || "turkish" in lower -> Locale.forLanguageTag("tr-TR")
+            "فرانسوی" in targetLanguage || "french" in lower -> Locale.FRENCH
+            "اسپانیایی" in targetLanguage || "spanish" in lower -> Locale.forLanguageTag("es-ES")
+            "آلمانی" in targetLanguage || "german" in lower -> Locale.GERMAN
+            "انگلیسی" in targetLanguage || "english" in lower -> Locale.US
+            else -> Locale.forLanguageTag("fa-IR")
+        }
+        currentLocale = locale
+        if (isReady) {
+            applyLocale(locale)
+        }
+    }
+
+    private fun applyLocale(locale: Locale) {
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.getDefault())
+        }
+    }
+
+    fun speakCueIfNew(cue: SubtitleCue) {
+        val text = cue.persianText.trim()
+        if (!isReady || text.isBlank()) return
+        val cueKey = "${cue.startTimeMs}_${text.hashCode()}"
+        if (cueKey == lastSpokenCueKey) return
+        lastSpokenCueKey = cueKey
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dub_cue_$cueKey")
     }
 
     fun stop() {
-        lastSpokenCueIndex = -1
+        lastSpokenCueKey = null
         tts?.stop()
         onSpeakingStateChanged(false)
     }
 
     fun resetLastCue() {
-        lastSpokenCueIndex = -1
+        lastSpokenCueKey = null
     }
 
     fun release() {

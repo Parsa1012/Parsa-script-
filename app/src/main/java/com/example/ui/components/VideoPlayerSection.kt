@@ -97,6 +97,7 @@ fun VideoPlayerSection(
     onModeSelected: (LiveWatchMode, currentPositionMs: Long) -> Unit,
     onPositionTick: (positionMs: Long, isPlaying: Boolean) -> SubtitleCue?,
     onTranslateCues: (targetLanguage: String) -> Unit,
+    onClearSubtitles: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -110,6 +111,10 @@ fun VideoPlayerSection(
         LiveDubbingSpeaker(context) { speaking ->
             isDubSpeaking = speaking
         }
+    }
+
+    LaunchedEffect(currentTargetLanguage) {
+        dubSpeaker.updateLanguage(currentTargetLanguage)
     }
 
     LaunchedEffect(videoUri) {
@@ -154,7 +159,7 @@ fun VideoPlayerSection(
             val playing = exoPlayer.isPlaying
             val activeCue = onPositionTick(pos, playing)
             if (liveWatchMode == LiveWatchMode.LIVE_DUB && playing && activeCue != null) {
-                dubSpeaker.speakCueIfNew(activeCue.index, activeCue.persianText)
+                dubSpeaker.speakCueIfNew(activeCue)
             } else if (!playing) {
                 dubSpeaker.resetLastCue()
             }
@@ -184,19 +189,34 @@ fun VideoPlayerSection(
                 Text(
                     text = "تماشای آنلاین با زیرنویس و دوبله هوشمند",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 if (bufferedChunkCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(50.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "$bufferedChunkCount قطعه آماده",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(50.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "$bufferedChunkCount قطعه آماده",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = onClearSubtitles,
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text(
+                                text = "پاک کردن",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }
@@ -218,6 +238,7 @@ fun VideoPlayerSection(
                             PlayerView(ctx).apply {
                                 player = exoPlayer
                                 useController = true
+                                keepScreenOn = true
                                 layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
