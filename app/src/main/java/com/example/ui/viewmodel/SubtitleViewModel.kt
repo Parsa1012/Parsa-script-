@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.GeminiSubtitleAiRepository
+import com.example.data.ai.KeyOutcomeUpdate
+import com.example.data.cache.VideoProjectCacheStore
 import com.example.data.media.AudioChunkExtractor
 import com.example.data.settings.AiSettingsStore
 import com.example.data.srt.SaveOutcome
@@ -13,11 +15,13 @@ import com.example.data.srt.SrtFileStorage
 import com.example.data.srt.SrtFormatter
 import com.example.data.srt.VideoInspector
 import com.example.model.AiTaskType
+import com.example.model.FailoverTrace
 import com.example.model.LiveWatchMode
 import com.example.model.PreviewMode
 import com.example.model.ProcessingStage
 import com.example.model.ProcessingUiState
 import com.example.model.SubtitleCue
+import com.example.model.SubtitleExportFormat
 import com.example.model.SubtitleStudioUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -34,10 +38,15 @@ import kotlinx.coroutines.sync.withLock
 
 sealed interface SubtitleSideEffect {
     data class ShowMessage(val message: String) : SubtitleSideEffect
-    data class LaunchSafSave(val suggestedFileName: String) : SubtitleSideEffect
-    data class LaunchShareSheet(val contentUri: Uri, val fileName: String) : SubtitleSideEffect
+    data class LaunchSafSave(val suggestedFileName: String, val mimeType: String) : SubtitleSideEffect
+    data class LaunchShareSheet(
+        val contentUri: Uri,
+        val fileName: String,
+        val mimeType: String
+    ) : SubtitleSideEffect
     data object PauseVideo : SubtitleSideEffect
     data object ResumeVideo : SubtitleSideEffect
+    data class SeekVideoTo(val positionMs: Long) : SubtitleSideEffect
 }
 
 class SubtitleViewModel(
@@ -50,7 +59,7 @@ class SubtitleViewModel(
     private val _uiState = MutableStateFlow(SubtitleStudioUiState())
     val uiState: StateFlow<SubtitleStudioUiState> = _uiState.asStateFlow()
 
-    private val _sideEffects = MutableSharedFlow<SubtitleSideEffect>(extraBufferCapacity = 8)
+    private val _sideEffects = MutableSharedFlow<SubtitleSideEffect>(extraBufferCapacity = 12)
     val sideEffects: SharedFlow<SubtitleSideEffect> = _sideEffects.asSharedFlow()
 
     private var batchJob: Job? = null
@@ -76,51 +85,58 @@ class SubtitleViewModel(
     }
 
     fun addApiKey(label: String, key: String) {
-        viewModelScope.launch {
-            settingsStore.addApiKey(label, key)
-        }
+        viewModelScope.launch { settingsStore.addApiKey(label, key) }
     }
 
     fun removeApiKey(id: String) {
-        viewModelScope.launch {
-            settingsStore.removeApiKey(id)
-        }
+        viewModelScope.launch { settingsStore.removeApiKey(id) }
     }
 
     fun toggleApiKey(id: String, enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.toggleApiKey(id, enabled)
-        }
+        viewModelScope.launch { settingsStore.toggleApiKey(id, enabled) }
     }
 
     fun moveApiKey(id: String, direction: Int) {
+        viewModelScope.launch { settingsStore.moveApiKey(id, direction) }
+    }
+
+    fun resetKeyCooldowns() {
         viewModelScope.launch {
-            settingsStore.moveApiKey(id, direction)
+            settingsStore.resetAllKeyCooldowns()
+            _sideEffects.tryEmit(SubtitleSideEffect.ShowMessage("وضعیت تمام کلیدها بازنشانی شد."))
         }
     }
 
     fun updateModelsForTask(task: AiTaskType, models: List<String>) {
-        viewModelScope.launch {
-            settingsStore.setModelsForTask(task, models)
-        }
+        viewModelScope.launch { settingsStore.setModelsForTask(task, models) }
     }
 
     fun setAutoFailover(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setAutoFailover(enabled)
-        }
-    }
-
-    fun setTargetLanguage(language: String) {
-        viewModelScope.launch {
-            settingsStore.setTargetLanguage(language)
-        }
+        viewModelScope.launch { settingsStore.setAutoFailover(enabled) }
     }
 
     fun setChunkDurationSeconds(seconds: Int) {
+        viewModelScope.launch { settingsStore.setChunkDurationSec(seconds) }
+    }
+
+    fun setSubtitleAppearance(fontSizeSp: Float, showBilingual: Boolean) {
+        viewModelScope.launch { settingsStore.setSubtitleAppearance(fontSizeSp, showBilingual) }
+    }
+
+    fun setDubbingAudioSettings(speechRate: Float, originalVolumeDuck: Float) {
         viewModelScope.launch {
-            settingsStore.setChunkDurationSec(seconds)
+            settingsStore.setDubbingAudioSettings(speechRate, originalVolumeDuck)
         }
+    }
+
+    private suspend fun handleKeyOutcome(outcome: KeyOutcomeUpdate) {
+        settingsStore.recordKeyOutcome(
+            id = outcome.keyId,
+            status = outcome.status,
+            message = outcome.message,
+            isSuccess = outcome.isSuccess,
+            cooldownMs = outcome.cooldownMs
+        )
     }
 
     fun testAiConnection() {
@@ -128,9 +144,7 @@ class SubtitleViewModel(
             _uiState.update { it.copy(isTestingConnection = true, connectionTestResult = null) }
             val result = geminiRepo.testConnection(
                 settings = _uiState.value.aiSettings,
-                onKeyStatusUpdate = { id, status, msg ->
-                    settingsStore.updateKeyStatus(id, status, msg)
-                }
+                onKeyOutcome = ::handleKeyOutcome
             )
             result.onSuccess { trace ->
                 val switchSuffix = trace.switchedInfo?.let { " ($it)" }.orEmpty()
@@ -155,21 +169,52 @@ class SubtitleViewModel(
     fun onVideoSelected(context: Context, uri: Uri) {
         cancelAllWork()
         viewModelScope.launch {
-            VideoInspector.inspect(context.applicationContext, uri)
+            val appCtx = context.applicationContext
+            VideoInspector.inspect(appCtx, uri)
                 .onSuccess { metadata ->
-                    _uiState.update {
-                        it.copy(
-                            selectedVideo = metadata,
-                            processingState = ProcessingUiState.Idle,
-                            liveWatchMode = LiveWatchMode.NORMAL,
-                            isChunkBuffering = false,
-                            bufferingMessage = null,
-                            activeSubtitleText = null,
-                            activeEnglishText = null,
-                            bufferedChunkIndices = emptySet(),
-                            liveCues = emptyList(),
-                            lastSavedFileName = null
+                    val cached = VideoProjectCacheStore.load(appCtx, metadata)
+                    val format = _uiState.value.exportFormat
+                    if (cached != null) {
+                        val rawFormatted = SrtFormatter.formatCues(cached.cues, format)
+                        _uiState.update {
+                            it.copy(
+                                selectedVideo = metadata,
+                                liveWatchMode = LiveWatchMode.NORMAL,
+                                isChunkBuffering = false,
+                                bufferingMessage = null,
+                                activeCueIndex = null,
+                                activeSubtitleText = null,
+                                activeEnglishText = null,
+                                bufferedChunkIndices = cached.bufferedChunkIndices,
+                                liveCues = cached.cues,
+                                processingState = ProcessingUiState.Ready(
+                                    cues = cached.cues,
+                                    rawSrt = rawFormatted
+                                ),
+                                lastSavedFileName = null
+                            )
+                        }
+                        _sideEffects.tryEmit(
+                            SubtitleSideEffect.ShowMessage(
+                                "پروژه قبلی این ویدیو بازیابی شد (${cached.cues.size} قطعه زیرنویس)"
+                            )
                         )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                selectedVideo = metadata,
+                                processingState = ProcessingUiState.Idle,
+                                liveWatchMode = LiveWatchMode.NORMAL,
+                                isChunkBuffering = false,
+                                bufferingMessage = null,
+                                activeCueIndex = null,
+                                activeSubtitleText = null,
+                                activeEnglishText = null,
+                                bufferedChunkIndices = emptySet(),
+                                liveCues = emptyList(),
+                                lastSavedFileName = null
+                            )
+                        }
                     }
                 }
                 .onFailure { error ->
@@ -205,9 +250,9 @@ class SubtitleViewModel(
         prefetchJob?.cancel()
         inFlightChunks.clear()
 
-        // If switching between LIVE_TRANSCRIBE and LIVE_DUB, clear buffered chunk indices
-        // so the new mode fetches specialized transcription/dubbing cues cleanly.
-        val shouldResetBuffer = previousMode != mode && mode != LiveWatchMode.NORMAL
+        val shouldResetBuffer = previousMode != mode &&
+            previousMode != LiveWatchMode.NORMAL &&
+            mode != LiveWatchMode.NORMAL
 
         _uiState.update {
             it.copy(
@@ -223,12 +268,10 @@ class SubtitleViewModel(
         }
     }
 
-    /**
-     * Called periodically (~250ms) while watching the video.
-     * - Updates active on-screen subtitle / dubbing cue for current playback timestamp.
-     * - Pauses video and loads ahead if current chunk isn't ready yet.
-     * - Prefetches next chunk silently while watching so playback stays uninterrupted.
-     */
+    fun seekToCue(startTimeMs: Long) {
+        _sideEffects.tryEmit(SubtitleSideEffect.SeekVideoTo(startTimeMs.coerceAtLeast(0L)))
+    }
+
     fun onPlayerPositionTick(positionMs: Long, isPlaying: Boolean): SubtitleCue? {
         val state = _uiState.value
         val cuesToDisplay = state.liveCues.ifEmpty {
@@ -239,11 +282,19 @@ class SubtitleViewModel(
             positionMs in cue.startTimeMs..cue.endTimeMs
         }
 
+        val newIdx = matchingCue?.index
         val newFa = matchingCue?.persianText
         val newEn = matchingCue?.englishText
-        if (newFa != state.activeSubtitleText || newEn != state.activeEnglishText) {
+        if (newIdx != state.activeCueIndex ||
+            newFa != state.activeSubtitleText ||
+            newEn != state.activeEnglishText
+        ) {
             _uiState.update {
-                it.copy(activeSubtitleText = newFa, activeEnglishText = newEn)
+                it.copy(
+                    activeCueIndex = newIdx,
+                    activeSubtitleText = newFa,
+                    activeEnglishText = newEn
+                )
             }
         }
 
@@ -326,7 +377,6 @@ class SubtitleViewModel(
                 }
                 _sideEffects.tryEmit(SubtitleSideEffect.ResumeVideo)
 
-                // Immediately prefetch the upcoming chunk in the background!
                 val nextStartMs = (chunkIndex + 1) * chunkDurationMs
                 if (videoDuration <= 0L || nextStartMs < videoDuration) {
                     prefetchNextChunk(chunkIndex + 1)
@@ -404,24 +454,27 @@ class SubtitleViewModel(
                 endMs = endMs
             ).getOrElse { return Result.failure(it) }
 
-            val currentSettings = _uiState.value.aiSettings
+            val currentState = _uiState.value
+            val precedingContext = currentState.liveCues
+                .filter { it.endTimeMs <= startMs + 500L }
+                .sortedBy { it.startTimeMs }
+                .takeLast(3)
+
             val aiResult = if (mode == LiveWatchMode.LIVE_DUB) {
                 geminiRepo.liveDubAudioChunk(
                     chunk = chunkPayload,
-                    targetLanguage = currentSettings.targetLanguage,
-                    settings = currentSettings,
-                    onKeyStatusUpdate = { id, status, msg ->
-                        settingsStore.updateKeyStatus(id, status, msg)
-                    }
+                    targetLanguage = currentState.aiSettings.targetLanguage,
+                    settings = currentState.aiSettings,
+                    previousCuesContext = precedingContext,
+                    onKeyOutcome = ::handleKeyOutcome
                 )
             } else {
                 geminiRepo.transcribeAudioChunk(
                     chunk = chunkPayload,
-                    targetLanguage = currentSettings.targetLanguage,
-                    settings = currentSettings,
-                    onKeyStatusUpdate = { id, status, msg ->
-                        settingsStore.updateKeyStatus(id, status, msg)
-                    }
+                    targetLanguage = currentState.aiSettings.targetLanguage,
+                    settings = currentState.aiSettings,
+                    previousCuesContext = precedingContext,
+                    onKeyOutcome = ::handleKeyOutcome
                 )
             }
 
@@ -446,7 +499,7 @@ class SubtitleViewModel(
         chunkStartMs: Long,
         chunkEndMs: Long,
         newCues: List<SubtitleCue>,
-        trace: com.example.model.FailoverTrace
+        trace: FailoverTrace
     ) {
         _uiState.update { state ->
             val retained = state.liveCues.filter { existing ->
@@ -456,13 +509,9 @@ class SubtitleViewModel(
                 .sortedBy { it.startTimeMs }
                 .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
 
-            val rawSrt = SrtFormatter.formatCuesToSrt(merged)
+            val formatted = SrtFormatter.formatCues(merged, state.exportFormat)
             val nextReady = if (merged.isNotEmpty()) {
-                ProcessingUiState.Ready(
-                    cues = merged,
-                    rawSrt = rawSrt,
-                    isSamplePlaceholder = false
-                )
+                ProcessingUiState.Ready(cues = merged, rawSrt = formatted)
             } else {
                 state.processingState
             }
@@ -474,12 +523,9 @@ class SubtitleViewModel(
                 processingState = nextReady
             )
         }
+        persistCurrentProjectCache()
     }
 
-    /**
-     * Translates already-transcribed cues into the user's selected target language
-     * (default: colloquial fluent Persian with Iranian idioms) using Gemini 3.5 Flash priority chain.
-     */
     fun translateTranscribedSubtitlesToTargetLanguage(targetLanguage: String) {
         val currentState = _uiState.value
         val sourceCues = currentState.liveCues.ifEmpty {
@@ -499,7 +545,6 @@ class SubtitleViewModel(
             _uiState.update {
                 it.copy(
                     isTranslatingCues = true,
-                    // Switch out of dubbing if user prefers reading translated subtitles!
                     liveWatchMode = if (it.liveWatchMode == LiveWatchMode.LIVE_DUB) {
                         LiveWatchMode.LIVE_TRANSCRIBE
                     } else {
@@ -512,13 +557,11 @@ class SubtitleViewModel(
                 cues = sourceCues,
                 targetLanguage = targetLanguage,
                 settings = _uiState.value.aiSettings,
-                onKeyStatusUpdate = { id, status, msg ->
-                    settingsStore.updateKeyStatus(id, status, msg)
-                }
+                onKeyOutcome = ::handleKeyOutcome
             )
 
             result.onSuccess { translated ->
-                val rawSrt = SrtFormatter.formatCuesToSrt(translated.cues)
+                val formatted = SrtFormatter.formatCues(translated.cues, _uiState.value.exportFormat)
                 _uiState.update {
                     it.copy(
                         isTranslatingCues = false,
@@ -526,11 +569,11 @@ class SubtitleViewModel(
                         lastFailoverTrace = translated.trace,
                         processingState = ProcessingUiState.Ready(
                             cues = translated.cues,
-                            rawSrt = rawSrt,
-                            isSamplePlaceholder = false
+                            rawSrt = formatted
                         )
                     )
                 }
+                persistCurrentProjectCache()
                 _sideEffects.tryEmit(
                     SubtitleSideEffect.ShowMessage(
                         "زیرنویس‌ها با لحن روان به «$targetLanguage» ترجمه شدند (${translated.trace.modelUsed})."
@@ -545,9 +588,6 @@ class SubtitleViewModel(
         }
     }
 
-    /**
-     * Full-file batch SRT generation across the entire video chunk by chunk.
-     */
     fun startFullFileProcessing() {
         val state = _uiState.value
         val video = state.selectedVideo
@@ -585,7 +625,7 @@ class SubtitleViewModel(
                     .coerceAtLeast(1)
 
                 val allCues = mutableListOf<SubtitleCue>()
-                var lastTrace: com.example.model.FailoverTrace? = null
+                var lastTrace: FailoverTrace? = null
 
                 for (chunkIdx in 0 until chunkCount) {
                     val startMs = chunkIdx * chunkDurationMs
@@ -600,9 +640,7 @@ class SubtitleViewModel(
                         videoUri = video.uri,
                         startMs = startMs,
                         endMs = endMs
-                    ).getOrElse { err ->
-                        throw err
-                    }
+                    ).getOrElse { throw it }
 
                     _uiState.update {
                         it.copy(processingState = ProcessingUiState.Processing(ProcessingStage.TRANSLATING_PERSIAN))
@@ -612,12 +650,9 @@ class SubtitleViewModel(
                         chunk = chunkPayload,
                         targetLanguage = _uiState.value.aiSettings.targetLanguage,
                         settings = _uiState.value.aiSettings,
-                        onKeyStatusUpdate = { id, status, msg ->
-                            settingsStore.updateKeyStatus(id, status, msg)
-                        }
-                    ).getOrElse { err ->
-                        throw err
-                    }
+                        previousCuesContext = allCues.takeLast(3),
+                        onKeyOutcome = ::handleKeyOutcome
+                    ).getOrElse { throw it }
 
                     allCues.addAll(chunkRes.cues)
                     lastTrace = chunkRes.trace
@@ -631,8 +666,8 @@ class SubtitleViewModel(
                     .sortedBy { it.startTimeMs }
                     .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
 
-                val rawSrt = SrtFormatter.formatCuesToSrt(indexedCues)
-                if (rawSrt.isBlank()) {
+                val formatted = SrtFormatter.formatCues(indexedCues, _uiState.value.exportFormat)
+                if (formatted.isBlank()) {
                     _uiState.update {
                         it.copy(
                             processingState = ProcessingUiState.Error(
@@ -648,11 +683,11 @@ class SubtitleViewModel(
                             bufferedChunkIndices = (0 until chunkCount).toSet(),
                             processingState = ProcessingUiState.Ready(
                                 cues = indexedCues,
-                                rawSrt = rawSrt,
-                                isSamplePlaceholder = false
+                                rawSrt = formatted
                             )
                         )
                     }
+                    persistCurrentProjectCache()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -676,12 +711,19 @@ class SubtitleViewModel(
 
     fun clearBufferedSubtitles() {
         cancelAllWork()
+        val video = _uiState.value.selectedVideo
+        if (video != null) {
+            viewModelScope.launch {
+                VideoProjectCacheStore.clear(getApplication<Application>().applicationContext, video)
+            }
+        }
         _uiState.update {
             it.copy(
                 liveWatchMode = LiveWatchMode.NORMAL,
                 processingState = ProcessingUiState.Idle,
                 isChunkBuffering = false,
                 bufferingMessage = null,
+                activeCueIndex = null,
                 activeSubtitleText = null,
                 activeEnglishText = null,
                 bufferedChunkIndices = emptySet(),
@@ -689,6 +731,7 @@ class SubtitleViewModel(
                 lastSavedFileName = null
             )
         }
+        _sideEffects.tryEmit(SubtitleSideEffect.ShowMessage("حافظه زیرنویس‌های این ویدیو پاک شد."))
     }
 
     private fun cancelAllWork() {
@@ -702,21 +745,75 @@ class SubtitleViewModel(
         _uiState.update { it.copy(previewMode = mode) }
     }
 
-    fun updateCuePersianText(cueIndex: Int, newPersianText: String) {
-        val current = _uiState.value.processingState
-        if (current !is ProcessingUiState.Ready) return
-
-        val updatedCues = current.cues.map { cue ->
-            if (cue.index == cueIndex) cue.copy(persianText = newPersianText) else cue
+    fun setExportFormat(format: SubtitleExportFormat) {
+        _uiState.update { state ->
+            val currentReady = state.processingState as? ProcessingUiState.Ready
+            val updatedReady = currentReady?.let {
+                it.copy(rawSrt = SrtFormatter.formatCues(it.cues, format))
+            }
+            state.copy(
+                exportFormat = format,
+                processingState = updatedReady ?: state.processingState
+            )
         }
-        val rebuiltSrt = SrtFormatter.formatCuesToSrt(updatedCues)
-        _uiState.update {
-            it.copy(
-                liveCues = updatedCues,
-                processingState = current.copy(
-                    cues = updatedCues,
-                    rawSrt = rebuiltSrt
+    }
+
+    fun updateCuePersianText(cueIndex: Int, newPersianText: String) {
+        applyCuesMutation { cues ->
+            cues.map { cue ->
+                if (cue.index == cueIndex) cue.copy(persianText = newPersianText) else cue
+            }
+        }
+    }
+
+    fun shiftAllCues(deltaMs: Long) {
+        applyCuesMutation { cues -> SrtFormatter.shiftCues(cues, deltaMs) }
+    }
+
+    fun deleteCue(cueIndex: Int) {
+        applyCuesMutation { cues -> SrtFormatter.deleteCueAndReindex(cues, cueIndex) }
+    }
+
+    fun mergeCueWithNext(cueIndex: Int) {
+        applyCuesMutation { cues -> SrtFormatter.mergeCueWithNext(cues, cueIndex) }
+    }
+
+    private fun applyCuesMutation(transform: (List<SubtitleCue>) -> List<SubtitleCue>) {
+        val state = _uiState.value
+        val current = state.processingState as? ProcessingUiState.Ready ?: return
+        val updatedCues = transform(current.cues)
+        if (updatedCues.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    liveCues = emptyList(),
+                    processingState = ProcessingUiState.Idle
                 )
+            }
+        } else {
+            val rebuilt = SrtFormatter.formatCues(updatedCues, state.exportFormat)
+            _uiState.update {
+                it.copy(
+                    liveCues = updatedCues,
+                    processingState = current.copy(cues = updatedCues, rawSrt = rebuilt)
+                )
+            }
+        }
+        persistCurrentProjectCache()
+    }
+
+    private fun persistCurrentProjectCache() {
+        val state = _uiState.value
+        val video = state.selectedVideo ?: return
+        val cuesToSave = state.liveCues.ifEmpty {
+            (state.processingState as? ProcessingUiState.Ready)?.cues.orEmpty()
+        }
+        val buffered = state.bufferedChunkIndices
+        viewModelScope.launch {
+            VideoProjectCacheStore.save(
+                context = getApplication<Application>().applicationContext,
+                video = video,
+                cues = cuesToSave,
+                bufferedChunkIndices = buffered
             )
         }
     }
@@ -730,10 +827,16 @@ class SubtitleViewModel(
             return
         }
 
-        val suggestedName = SrtFormatter.suggestSrtFileName(video.displayName)
+        val format = currentState.exportFormat
+        val suggestedName = SrtFormatter.suggestSubtitleFileName(video.displayName, format)
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
-            SrtFileStorage.saveToDownloads(context.applicationContext, suggestedName, ready.rawSrt)
+            SrtFileStorage.saveToDownloads(
+                context = context.applicationContext,
+                fileName = suggestedName,
+                content = ready.rawSrt,
+                mimeType = format.mimeType
+            )
                 .onSuccess { outcome ->
                     when (outcome) {
                         is SaveOutcome.SavedToDownloads -> {
@@ -749,7 +852,10 @@ class SubtitleViewModel(
                         is SaveOutcome.RequiresSafDocumentPicker -> {
                             _uiState.update { it.copy(isSaving = false) }
                             _sideEffects.tryEmit(
-                                SubtitleSideEffect.LaunchSafSave(outcome.suggestedFileName)
+                                SubtitleSideEffect.LaunchSafSave(
+                                    suggestedFileName = outcome.suggestedFileName,
+                                    mimeType = outcome.mimeType
+                                )
                             )
                         }
                     }
@@ -768,7 +874,10 @@ class SubtitleViewModel(
     fun saveSrtToCustomUri(context: Context, destinationUri: Uri) {
         val ready = _uiState.value.processingState as? ProcessingUiState.Ready ?: return
         val video = _uiState.value.selectedVideo
-        val suggestedName = SrtFormatter.suggestSrtFileName(video?.displayName.orEmpty())
+        val suggestedName = SrtFormatter.suggestSubtitleFileName(
+            video?.displayName.orEmpty(),
+            _uiState.value.exportFormat
+        )
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
@@ -803,11 +912,18 @@ class SubtitleViewModel(
             return
         }
 
-        val fileName = SrtFormatter.suggestSrtFileName(video.displayName)
+        val format = currentState.exportFormat
+        val fileName = SrtFormatter.suggestSubtitleFileName(video.displayName, format)
         viewModelScope.launch {
             SrtFileStorage.createShareableUri(context.applicationContext, fileName, ready.rawSrt)
                 .onSuccess { shareUri ->
-                    _sideEffects.tryEmit(SubtitleSideEffect.LaunchShareSheet(shareUri, fileName))
+                    _sideEffects.tryEmit(
+                        SubtitleSideEffect.LaunchShareSheet(
+                            contentUri = shareUri,
+                            fileName = fileName,
+                            mimeType = format.mimeType
+                        )
+                    )
                 }
                 .onFailure { error ->
                     _sideEffects.tryEmit(

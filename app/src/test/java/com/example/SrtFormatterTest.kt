@@ -2,7 +2,9 @@ package com.example
 
 import com.example.data.srt.SrtFormatter
 import com.example.model.SubtitleCue
+import com.example.model.SubtitleExportFormat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SrtFormatterTest {
@@ -12,6 +14,7 @@ class SrtFormatterTest {
         assertEquals("00:00:00,000", SrtFormatter.formatTimestamp(0L))
         assertEquals("00:01:05,250", SrtFormatter.formatTimestamp(65_250L))
         assertEquals("01:02:03,009", SrtFormatter.formatTimestamp(3_723_009L))
+        assertEquals("00:01:05.250", SrtFormatter.formatTimestamp(65_250L, useDotMillis = true))
     }
 
     @Test
@@ -48,8 +51,71 @@ class SrtFormatterTest {
     }
 
     @Test
+    fun formatCues_supportsBilingualSrtAndWebVtt() {
+        val cues = listOf(
+            SubtitleCue(
+                index = 1,
+                startTimeMs = 1_000L,
+                endTimeMs = 4_000L,
+                englishText = "Good morning.",
+                persianText = "صبح بخیر."
+            )
+        )
+
+        val bilingual = SrtFormatter.formatCues(cues, SubtitleExportFormat.SRT_BILINGUAL)
+        assertTrue(bilingual.contains("صبح بخیر.\nGood morning."))
+
+        val vtt = SrtFormatter.formatCues(cues, SubtitleExportFormat.VTT_PERSIAN)
+        assertTrue(vtt.startsWith("WEBVTT\n\n"))
+        assertTrue(vtt.contains("00:00:01.000 --> 00:00:04.000"))
+    }
+
+    @Test
+    fun shiftCues_clampsAtZeroAndShiftsForward() {
+        val cues = listOf(
+            SubtitleCue(index = 1, startTimeMs = 300L, endTimeMs = 1_500L, englishText = "Hi", persianText = "سلام"),
+            SubtitleCue(index = 2, startTimeMs = 2_000L, endTimeMs = 3_500L, englishText = "Bye", persianText = "خداحافظ")
+        )
+
+        val shiftedBack = SrtFormatter.shiftCues(cues, -500L)
+        assertEquals(0L, shiftedBack[0].startTimeMs)
+        assertEquals(1_200L, shiftedBack[0].endTimeMs)
+        assertEquals(1_500L, shiftedBack[1].startTimeMs)
+
+        val shiftedForward = SrtFormatter.shiftCues(cues, 500L)
+        assertEquals(800L, shiftedForward[0].startTimeMs)
+        assertEquals(2_000L, shiftedForward[0].endTimeMs)
+    }
+
+    @Test
+    fun deleteAndMergeCues_reindexesSequentially() {
+        val cues = listOf(
+            SubtitleCue(index = 1, startTimeMs = 0L, endTimeMs = 1_500L, englishText = "First", persianText = "اول"),
+            SubtitleCue(index = 2, startTimeMs = 1_600L, endTimeMs = 3_000L, englishText = "Second", persianText = "دوم"),
+            SubtitleCue(index = 3, startTimeMs = 3_100L, endTimeMs = 4_500L, englishText = "Third", persianText = "سوم")
+        )
+
+        val merged = SrtFormatter.mergeCueWithNext(cues, 1)
+        assertEquals(2, merged.size)
+        assertEquals(0L, merged[0].startTimeMs)
+        assertEquals(3_000L, merged[0].endTimeMs)
+        assertEquals("First Second", merged[0].englishText)
+        assertEquals("اول\nدوم", merged[0].persianText)
+        assertEquals(2, merged[1].index)
+
+        val deleted = SrtFormatter.deleteCueAndReindex(merged, 1)
+        assertEquals(1, deleted.size)
+        assertEquals(1, deleted[0].index)
+        assertEquals("Third", deleted[0].englishText)
+    }
+
+    @Test
     fun suggestSrtFileName_replacesVideoExtensionAndSanitizes() {
         assertEquals("lecture_01.fa.srt", SrtFormatter.suggestSrtFileName("lecture_01.mp4"))
         assertEquals("my_video.fa.srt", SrtFormatter.suggestSrtFileName("my:video?.mkv"))
+        assertEquals(
+            "clip.fa.vtt",
+            SrtFormatter.suggestSubtitleFileName("clip.mp4", SubtitleExportFormat.VTT_PERSIAN)
+        )
     }
 }

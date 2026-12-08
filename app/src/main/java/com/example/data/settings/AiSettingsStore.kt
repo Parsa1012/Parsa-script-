@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -22,10 +23,6 @@ private val Context.aiSettingsDataStore: DataStore<Preferences> by preferencesDa
     name = "zirnevis_ai_settings"
 )
 
-/**
- * Local DataStore persistence for user-managed Google AI API keys,
- * prioritized model lists per task, auto-failover switch, and target translation language.
- */
 class AiSettingsStore(private val context: Context) {
 
     private object Keys {
@@ -34,6 +31,10 @@ class AiSettingsStore(private val context: Context) {
         val AUTO_FAILOVER = booleanPreferencesKey("auto_failover")
         val TARGET_LANGUAGE = stringPreferencesKey("target_language")
         val CHUNK_DURATION_SEC = intPreferencesKey("chunk_duration_sec")
+        val SUBTITLE_FONT_SIZE_SP = floatPreferencesKey("subtitle_font_size_sp")
+        val SHOW_BILINGUAL_OVERLAY = booleanPreferencesKey("show_bilingual_overlay")
+        val DUB_SPEECH_RATE = floatPreferencesKey("dub_speech_rate")
+        val DUB_ORIGINAL_VOLUME_DUCK = floatPreferencesKey("dub_original_volume_duck")
     }
 
     val settingsFlow: Flow<AiSettingsState> = context.aiSettingsDataStore.data.map { prefs ->
@@ -43,13 +44,21 @@ class AiSettingsStore(private val context: Context) {
         val targetLang = prefs[Keys.TARGET_LANGUAGE]
             ?: "فارسی عامیانه (روان با اصطلاحات ایرانی)"
         val chunkDuration = (prefs[Keys.CHUNK_DURATION_SEC] ?: 12).coerceIn(8, 25)
+        val fontSize = (prefs[Keys.SUBTITLE_FONT_SIZE_SP] ?: 15f).coerceIn(12f, 24f)
+        val showBilingual = prefs[Keys.SHOW_BILINGUAL_OVERLAY] ?: true
+        val speechRate = (prefs[Keys.DUB_SPEECH_RATE] ?: 1.08f).coerceIn(0.8f, 1.5f)
+        val duckVolume = (prefs[Keys.DUB_ORIGINAL_VOLUME_DUCK] ?: 0.12f).coerceIn(0f, 0.5f)
 
         AiSettingsState(
             apiKeys = keys,
             modelsByTask = models,
             autoFailoverEnabled = autoFailover,
             targetLanguage = targetLang,
-            chunkDurationSec = chunkDuration
+            chunkDurationSec = chunkDuration,
+            subtitleFontSizeSp = fontSize,
+            showBilingualOverlay = showBilingual,
+            dubSpeechRate = speechRate,
+            dubOriginalVolumeDuck = duckVolume
         )
     }
 
@@ -100,14 +109,46 @@ class AiSettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun updateKeyStatus(id: String, status: ApiKeyStatus, message: String) {
+    suspend fun recordKeyOutcome(
+        id: String,
+        status: ApiKeyStatus,
+        message: String,
+        isSuccess: Boolean,
+        cooldownMs: Long = 0L
+    ) {
+        val now = System.currentTimeMillis()
+        context.aiSettingsDataStore.edit { prefs ->
+            val updated = parseApiKeys(prefs[Keys.API_KEYS_JSON]).map { entry ->
+                if (entry.id == id) {
+                    entry.copy(
+                        lastStatus = status,
+                        lastStatusMessage = message,
+                        successCount = if (isSuccess) entry.successCount + 1 else entry.successCount,
+                        failureCount = if (!isSuccess) entry.failureCount + 1 else entry.failureCount,
+                        cooldownUntilEpochMs = if (isSuccess) {
+                            0L
+                        } else if (cooldownMs > 0L) {
+                            now + cooldownMs
+                        } else {
+                            entry.cooldownUntilEpochMs
+                        }
+                    )
+                } else {
+                    entry
+                }
+            }
+            prefs[Keys.API_KEYS_JSON] = serializeApiKeys(updated)
+        }
+    }
+
+    suspend fun resetAllKeyCooldowns() {
         context.aiSettingsDataStore.edit { prefs ->
             val updated = parseApiKeys(prefs[Keys.API_KEYS_JSON]).map {
-                if (it.id == id) {
-                    it.copy(lastStatus = status, lastStatusMessage = message)
-                } else {
-                    it
-                }
+                it.copy(
+                    lastStatus = ApiKeyStatus.READY,
+                    lastStatusMessage = "",
+                    cooldownUntilEpochMs = 0L
+                )
             }
             prefs[Keys.API_KEYS_JSON] = serializeApiKeys(updated)
         }
@@ -142,6 +183,20 @@ class AiSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setSubtitleAppearance(fontSizeSp: Float, showBilingual: Boolean) {
+        context.aiSettingsDataStore.edit { prefs ->
+            prefs[Keys.SUBTITLE_FONT_SIZE_SP] = fontSizeSp.coerceIn(12f, 24f)
+            prefs[Keys.SHOW_BILINGUAL_OVERLAY] = showBilingual
+        }
+    }
+
+    suspend fun setDubbingAudioSettings(speechRate: Float, originalVolumeDuck: Float) {
+        context.aiSettingsDataStore.edit { prefs ->
+            prefs[Keys.DUB_SPEECH_RATE] = speechRate.coerceIn(0.8f, 1.5f)
+            prefs[Keys.DUB_ORIGINAL_VOLUME_DUCK] = originalVolumeDuck.coerceIn(0f, 0.5f)
+        }
+    }
+
     private fun parseApiKeys(json: String?): List<ApiKeyEntry> {
         if (json.isNullOrBlank()) return emptyList()
         return try {
@@ -159,7 +214,10 @@ class AiSettingsStore(private val context: Context) {
                     key = keyVal,
                     enabled = obj.optBoolean("enabled", true),
                     lastStatus = status,
-                    lastStatusMessage = obj.optString("lastStatusMessage", "")
+                    lastStatusMessage = obj.optString("lastStatusMessage", ""),
+                    successCount = obj.optInt("successCount", 0),
+                    failureCount = obj.optInt("failureCount", 0),
+                    cooldownUntilEpochMs = obj.optLong("cooldownUntilEpochMs", 0L)
                 )
             }
         } catch (_: Exception) {
@@ -178,6 +236,9 @@ class AiSettingsStore(private val context: Context) {
                     put("enabled", entry.enabled)
                     put("lastStatus", entry.lastStatus.name)
                     put("lastStatusMessage", entry.lastStatusMessage)
+                    put("successCount", entry.successCount)
+                    put("failureCount", entry.failureCount)
+                    put("cooldownUntilEpochMs", entry.cooldownUntilEpochMs)
                 }
             )
         }

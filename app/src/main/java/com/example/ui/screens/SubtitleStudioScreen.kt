@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.data.srt.SrtFormatter
 import com.example.model.ProcessingUiState
 import com.example.ui.components.AiSettingsModal
 import com.example.ui.components.HeroStudioBanner
@@ -96,7 +97,7 @@ fun SubtitleStudioScreen(
     )
 
     val safSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/x-subrip"),
+        contract = ActivityResultContracts.CreateDocument("*/*"),
         onResult = { uri ->
             uri?.let { viewModel.saveSrtToCustomUri(context, it) }
         }
@@ -113,20 +114,22 @@ fun SubtitleStudioScreen(
                 }
                 is SubtitleSideEffect.LaunchShareSheet -> {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/x-subrip"
+                        type = effect.mimeType
                         putExtra(Intent.EXTRA_STREAM, effect.contentUri)
                         putExtra(Intent.EXTRA_SUBJECT, effect.fileName)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     try {
                         context.startActivity(
-                            Intent.createChooser(shareIntent, "اشتراک‌گذاری فایل زیرنویس SRT")
+                            Intent.createChooser(shareIntent, "اشتراک‌گذاری فایل زیرنویس")
                         )
                     } catch (_: Exception) {
                         snackbarHostState.showSnackbar("برنامه‌ای برای اشتراک‌گذاری یافت نشد.")
                     }
                 }
-                SubtitleSideEffect.PauseVideo, SubtitleSideEffect.ResumeVideo -> Unit
+                SubtitleSideEffect.PauseVideo,
+                SubtitleSideEffect.ResumeVideo,
+                is SubtitleSideEffect.SeekVideoTo -> Unit
             }
         }
     }
@@ -145,6 +148,7 @@ fun SubtitleStudioScreen(
             onRemoveApiKey = viewModel::removeApiKey,
             onToggleApiKey = viewModel::toggleApiKey,
             onMoveApiKey = viewModel::moveApiKey,
+            onResetKeyCooldowns = viewModel::resetKeyCooldowns,
             onUpdateModelsForTask = viewModel::updateModelsForTask,
             onToggleAutoFailover = viewModel::setAutoFailover,
             onChunkDurationChange = viewModel::setChunkDurationSeconds,
@@ -204,7 +208,7 @@ fun SubtitleStudioScreen(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(text = stringResource(R.string.save_srt_button))
+                                    Text(text = "ذخیره .${uiState.exportFormat.extension.substringAfterLast('.')}")
                                 }
 
                                 FilledTonalButton(
@@ -323,13 +327,15 @@ fun SubtitleStudioScreen(
                                 hasCuesToTranslate = uiState.liveCues.isNotEmpty() ||
                                     (readyState?.cues?.isNotEmpty() == true),
                                 isTranslatingCues = uiState.isTranslatingCues,
-                                currentTargetLanguage = uiState.aiSettings.targetLanguage,
+                                aiSettings = uiState.aiSettings,
                                 lastFailoverTrace = uiState.lastFailoverTrace,
                                 sideEffects = viewModel.sideEffects,
                                 onModeSelected = viewModel::setLiveWatchMode,
                                 onPositionTick = viewModel::onPlayerPositionTick,
                                 onTranslateCues = viewModel::translateTranscribedSubtitlesToTargetLanguage,
-                                onClearSubtitles = viewModel::clearBufferedSubtitles
+                                onClearSubtitles = viewModel::clearBufferedSubtitles,
+                                onUpdateSubtitleAppearance = viewModel::setSubtitleAppearance,
+                                onUpdateDubbingSettings = viewModel::setDubbingAudioSettings
                             )
                         }
                     }
@@ -344,13 +350,25 @@ fun SubtitleStudioScreen(
                     }
 
                     if (readyState != null) {
+                        val suggestedName = SrtFormatter.suggestSubtitleFileName(
+                            uiState.selectedVideo?.displayName.orEmpty(),
+                            uiState.exportFormat
+                        )
                         item(key = "subtitle_preview") {
                             SubtitlePreviewSection(
                                 cues = readyState.cues,
                                 rawSrt = readyState.rawSrt,
+                                suggestedOutputFileName = suggestedName,
+                                activeCueIndex = uiState.activeCueIndex,
                                 previewMode = uiState.previewMode,
+                                exportFormat = uiState.exportFormat,
                                 onPreviewModeChange = viewModel::setPreviewMode,
+                                onExportFormatChange = viewModel::setExportFormat,
                                 onEditCueText = viewModel::updateCuePersianText,
+                                onDeleteCue = viewModel::deleteCue,
+                                onMergeCueWithNext = viewModel::mergeCueWithNext,
+                                onShiftCues = viewModel::shiftAllCues,
+                                onSeekToMs = viewModel::seekToCue,
                                 onCopyRawSrt = {
                                     copyToClipboard(context, readyState.rawSrt)
                                     coroutineScope.launch {
@@ -374,6 +392,6 @@ fun SubtitleStudioScreen(
 
 private fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    val clip = ClipData.newPlainText("Persian SRT", text)
+    val clip = ClipData.newPlainText("Persian Subtitles", text)
     clipboard?.setPrimaryClip(clip)
 }

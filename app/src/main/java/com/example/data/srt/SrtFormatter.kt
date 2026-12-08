@@ -1,53 +1,62 @@
 package com.example.data.srt
 
 import com.example.model.SubtitleCue
+import com.example.model.SubtitleExportFormat
 import java.util.Locale
 
 /**
- * Formats subtitle cues into standard SubRip (.srt) text.
+ * Formats subtitle cues into standard SubRip (.srt) or WebVTT (.vtt) text,
+ * and provides time-shift and cue editing helpers.
  */
 object SrtFormatter {
 
-    /**
-     * Formats milliseconds into strict SRT timestamp: HH:MM:SS,mmm (always ASCII digits).
-     */
-    fun formatTimestamp(timeMs: Long): String {
+    fun formatTimestamp(timeMs: Long, useDotMillis: Boolean = false): String {
         val safeMs = timeMs.coerceAtLeast(0L)
         val hours = safeMs / 3_600_000L
         val minutes = (safeMs % 3_600_000L) / 60_000L
         val seconds = (safeMs % 60_000L) / 1_000L
         val millis = safeMs % 1_000L
-        return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+        val sep = if (useDotMillis) '.' else ','
+        return String.format(Locale.US, "%02d:%02d:%02d%c%03d", hours, minutes, seconds, sep, millis)
     }
 
-    /**
-     * Converts a list of cues into a compliant SRT document:
-     * - 1-based sequential numbering
-     * - HH:MM:SS,mmm --> HH:MM:SS,mmm
-     * - Clean Persian subtitle text
-     * - Blank line separating each block
-     */
-    fun formatCuesToSrt(cues: List<SubtitleCue>): String {
-        val validCues = cues.filter { it.persianText.isNotBlank() }
+    fun formatCues(
+        cues: List<SubtitleCue>,
+        exportFormat: SubtitleExportFormat = SubtitleExportFormat.SRT_PERSIAN
+    ): String {
+        val validCues = cues.filter { it.persianText.isNotBlank() || it.englishText.isNotBlank() }
         if (validCues.isEmpty()) return ""
 
+        val useVtt = exportFormat == SubtitleExportFormat.VTT_PERSIAN
         val builder = StringBuilder()
+        if (useVtt) {
+            builder.append("WEBVTT\n\n")
+        }
+
         validCues.forEachIndexed { idx, cue ->
             val seq = idx + 1
             val start = cue.startTimeMs.coerceAtLeast(0L)
             val end = cue.endTimeMs.coerceAtLeast(start + 500L)
-            val cleanedText = cue.persianText
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .joinToString("\n")
 
-            builder.append(seq).append('\n')
-            builder.append(formatTimestamp(start))
+            val faText = cleanLines(cue.persianText)
+            val enText = cleanLines(cue.englishText)
+            val bodyText = when (exportFormat) {
+                SubtitleExportFormat.SRT_PERSIAN, SubtitleExportFormat.VTT_PERSIAN -> {
+                    faText.ifBlank { enText }
+                }
+                SubtitleExportFormat.SRT_BILINGUAL -> {
+                    listOf(faText, enText).filter { it.isNotBlank() }.joinToString("\n")
+                }
+            }
+
+            if (!useVtt) {
+                builder.append(seq).append('\n')
+            }
+            builder.append(formatTimestamp(start, useDotMillis = useVtt))
                 .append(" --> ")
-                .append(formatTimestamp(end))
+                .append(formatTimestamp(end, useDotMillis = useVtt))
                 .append('\n')
-            builder.append(cleanedText).append('\n')
+            builder.append(bodyText).append('\n')
             if (idx < validCues.lastIndex) {
                 builder.append('\n')
             }
@@ -56,9 +65,60 @@ object SrtFormatter {
     }
 
     /**
-     * Builds a safe .srt file name derived from the selected video's display name.
+     * Backward-compatible default SRT formatter.
      */
-    fun suggestSrtFileName(videoDisplayName: String): String {
+    fun formatCuesToSrt(cues: List<SubtitleCue>): String =
+        formatCues(cues, SubtitleExportFormat.SRT_PERSIAN)
+
+    fun shiftCues(cues: List<SubtitleCue>, deltaMs: Long): List<SubtitleCue> {
+        return cues.mapIndexed { idx, cue ->
+            val newStart = (cue.startTimeMs + deltaMs).coerceAtLeast(0L)
+            val duration = (cue.endTimeMs - cue.startTimeMs).coerceAtLeast(500L)
+            val newEnd = (cue.endTimeMs + deltaMs).coerceAtLeast(newStart + duration.coerceAtLeast(500L))
+            cue.copy(
+                index = idx + 1,
+                startTimeMs = newStart,
+                endTimeMs = newEnd
+            )
+        }
+    }
+
+    fun deleteCueAndReindex(cues: List<SubtitleCue>, cueIndex: Int): List<SubtitleCue> {
+        return cues
+            .filterNot { it.index == cueIndex }
+            .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+    }
+
+    fun mergeCueWithNext(cues: List<SubtitleCue>, cueIndex: Int): List<SubtitleCue> {
+        val pos = cues.indexOfFirst { it.index == cueIndex }
+        if (pos < 0 || pos >= cues.lastIndex) return cues
+
+        val current = cues[pos]
+        val next = cues[pos + 1]
+        val mergedCue = SubtitleCue(
+            index = current.index,
+            startTimeMs = minOf(current.startTimeMs, next.startTimeMs),
+            endTimeMs = maxOf(current.endTimeMs, next.endTimeMs),
+            englishText = listOf(current.englishText, next.englishText)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" "),
+            persianText = listOf(current.persianText, next.persianText)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+        )
+
+        val result = cues.toMutableList()
+        result[pos] = mergedCue
+        result.removeAt(pos + 1)
+        return result.mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+    }
+
+    fun suggestSubtitleFileName(
+        videoDisplayName: String,
+        exportFormat: SubtitleExportFormat = SubtitleExportFormat.SRT_PERSIAN
+    ): String {
         val base = videoDisplayName
             .substringBeforeLast('.')
             .trim()
@@ -66,12 +126,12 @@ object SrtFormatter {
             .replace(Regex("_+"), "_")
             .trim('_')
             .ifBlank { "persian_subtitles" }
-        return "$base.fa.srt"
+        return "$base.${exportFormat.extension}"
     }
 
-    /**
-     * Formats duration in milliseconds to human-readable MM:SS or HH:MM:SS.
-     */
+    fun suggestSrtFileName(videoDisplayName: String): String =
+        suggestSubtitleFileName(videoDisplayName, SubtitleExportFormat.SRT_PERSIAN)
+
     fun formatDurationReadable(durationMs: Long): String {
         if (durationMs <= 0L) return "نامشخص"
         val totalSeconds = durationMs / 1000L
@@ -84,4 +144,10 @@ object SrtFormatter {
             String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }
     }
+
+    private fun cleanLines(text: String): String =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
 }

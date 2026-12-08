@@ -1,8 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,10 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -25,6 +33,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,16 +55,26 @@ import com.example.R
 import com.example.data.srt.SrtFormatter
 import com.example.model.PreviewMode
 import com.example.model.SubtitleCue
+import com.example.model.SubtitleExportFormat
 import com.example.ui.theme.SrtRawCodeTextStyle
 import com.example.ui.theme.SrtTimestampTextStyle
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SubtitlePreviewSection(
     cues: List<SubtitleCue>,
     rawSrt: String,
+    suggestedOutputFileName: String,
+    activeCueIndex: Int?,
     previewMode: PreviewMode,
+    exportFormat: SubtitleExportFormat,
     onPreviewModeChange: (PreviewMode) -> Unit,
+    onExportFormatChange: (SubtitleExportFormat) -> Unit,
     onEditCueText: (cueIndex: Int, newText: String) -> Unit,
+    onDeleteCue: (cueIndex: Int) -> Unit,
+    onMergeCueWithNext: (cueIndex: Int) -> Unit,
+    onShiftCues: (deltaMs: Long) -> Unit,
+    onSeekToMs: (Long) -> Unit,
     onCopyRawSrt: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -69,11 +88,20 @@ fun SubtitlePreviewSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "${stringResource(R.string.preview_title)} (${cues.size} قطعه)",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${stringResource(R.string.preview_title)} (${cues.size} قطعه)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = suggestedOutputFileName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             TextButton(
                 onClick = onCopyRawSrt,
@@ -93,9 +121,33 @@ fun SubtitlePreviewSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
+        // Export Format Selector (SRT Persian, SRT Bilingual, WebVTT)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SubtitleExportFormat.entries.forEach { format ->
+                FilterChip(
+                    selected = exportFormat == format,
+                    onClick = { onExportFormatChange(format) },
+                    label = { Text(format.labelFa) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // View Mode + Time Shift Controls
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilterChip(
                 selected = previewMode == PreviewMode.CARDS,
@@ -136,6 +188,38 @@ fun SubtitlePreviewSection(
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             )
+
+            OutlinedButton(
+                onClick = { onShiftCues(-500L) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("time_shift_backward_button"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FastRewind,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("-0.5ث")
+            }
+
+            OutlinedButton(
+                onClick = { onShiftCues(+500L) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("time_shift_forward_button"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FastForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("+0.5ث")
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -143,10 +227,15 @@ fun SubtitlePreviewSection(
         when (previewMode) {
             PreviewMode.CARDS -> {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    cues.forEach { cue ->
+                    cues.forEachIndexed { idx, cue ->
                         SubtitleCueCard(
                             cue = cue,
-                            onSaveEdit = { updated -> onEditCueText(cue.index, updated) }
+                            isActive = cue.index == activeCueIndex,
+                            canMergeWithNext = idx < cues.lastIndex,
+                            onSaveEdit = { updated -> onEditCueText(cue.index, updated) },
+                            onDelete = { onDeleteCue(cue.index) },
+                            onMergeNext = { onMergeCueWithNext(cue.index) },
+                            onSeekTo = { onSeekToMs(cue.startTimeMs) }
                         )
                     }
                 }
@@ -177,7 +266,12 @@ fun SubtitlePreviewSection(
 @Composable
 private fun SubtitleCueCard(
     cue: SubtitleCue,
-    onSaveEdit: (String) -> Unit
+    isActive: Boolean,
+    canMergeWithNext: Boolean,
+    onSaveEdit: (String) -> Unit,
+    onDelete: () -> Unit,
+    onMergeNext: () -> Unit,
+    onSeekTo: () -> Unit
 ) {
     var isEditing by remember(cue.index) { mutableStateOf(false) }
     var draftText by remember(cue.index, cue.persianText) { mutableStateOf(cue.persianText) }
@@ -185,8 +279,21 @@ private fun SubtitleCueCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        colors = CardDefaults.cardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(
+            width = if (isActive) 1.6.dp else 1.dp,
+            color = if (isActive) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            }
+        )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -194,19 +301,35 @@ private fun SubtitleCueCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onSeekTo)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        Text(
-                            text = "#${cue.index}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "پرش به این زمان",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "#${cue.index}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
                             text = "${SrtFormatter.formatTimestamp(cue.startTimeMs)} --> ${SrtFormatter.formatTimestamp(cue.endTimeMs)}",
@@ -216,24 +339,52 @@ private fun SubtitleCueCard(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        if (isEditing) {
-                            onSaveEdit(draftText)
-                            isEditing = false
-                        } else {
-                            draftText = cue.persianText
-                            isEditing = true
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canMergeWithNext && !isEditing) {
+                        IconButton(
+                            onClick = onMergeNext,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MergeType,
+                                contentDescription = "ادغام با قطعه بعدی",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                    },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isEditing) Icons.Filled.Check else Icons.Filled.Edit,
-                        contentDescription = stringResource(R.string.edit_cue_label),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (isEditing) {
+                                onSaveEdit(draftText)
+                                isEditing = false
+                            } else {
+                                draftText = cue.persianText
+                                isEditing = true
+                            }
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isEditing) Icons.Filled.Check else Icons.Filled.Edit,
+                            contentDescription = stringResource(R.string.edit_cue_label),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (!isEditing) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "حذف قطعه",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 

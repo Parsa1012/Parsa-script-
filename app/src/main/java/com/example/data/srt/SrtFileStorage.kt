@@ -13,35 +13,34 @@ import java.io.File
 
 sealed interface SaveOutcome {
     data class SavedToDownloads(val fileName: String, val uri: Uri) : SaveOutcome
-    data class RequiresSafDocumentPicker(val suggestedFileName: String) : SaveOutcome
+    data class RequiresSafDocumentPicker(val suggestedFileName: String, val mimeType: String) : SaveOutcome
 }
 
-/**
- * Handles zero-permission .srt saving to Downloads (MediaStore on API 29+, SAF fallback on API < 29)
- * and FileProvider URI preparation for Android's Share Sheet.
- */
 object SrtFileStorage {
 
     suspend fun saveToDownloads(
         context: Context,
         fileName: String,
-        srtContent: String
+        content: String,
+        mimeType: String = "application/x-subrip"
     ): Result<SaveOutcome> = withContext(Dispatchers.IO) {
-        if (srtContent.isBlank()) {
+        if (content.isBlank()) {
             return@withContext Result.failure(
                 IllegalArgumentException("محتوای فایل زیرنویس خالی است.")
             )
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return@withContext Result.success(SaveOutcome.RequiresSafDocumentPicker(fileName))
+            return@withContext Result.success(
+                SaveOutcome.RequiresSafDocumentPicker(fileName, mimeType)
+            )
         }
 
         try {
             val resolver = context.contentResolver
             val contentValues = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, "application/x-subrip")
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -53,7 +52,7 @@ object SrtFileStorage {
                 )
 
             resolver.openOutputStream(itemUri)?.use { outputStream ->
-                outputStream.write(srtContent.toByteArray(Charsets.UTF_8))
+                outputStream.write(content.toByteArray(Charsets.UTF_8))
                 outputStream.flush()
             } ?: run {
                 resolver.delete(itemUri, null, null)
@@ -79,11 +78,11 @@ object SrtFileStorage {
     suspend fun writeToUri(
         context: Context,
         uri: Uri,
-        srtContent: String
+        content: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(srtContent.toByteArray(Charsets.UTF_8))
+                out.write(content.toByteArray(Charsets.UTF_8))
                 out.flush()
             } ?: return@withContext Result.failure(
                 IllegalStateException("امکان باز کردن مسیر انتخاب‌شده برای ذخیره وجود ندارد.")
@@ -97,9 +96,9 @@ object SrtFileStorage {
     suspend fun createShareableUri(
         context: Context,
         fileName: String,
-        srtContent: String
+        content: String
     ): Result<Uri> = withContext(Dispatchers.IO) {
-        if (srtContent.isBlank()) {
+        if (content.isBlank()) {
             return@withContext Result.failure(
                 IllegalArgumentException("محتوای فایل زیرنویس برای اشتراک‌گذاری خالی است.")
             )
@@ -107,7 +106,7 @@ object SrtFileStorage {
         try {
             val subtitleDir = File(context.cacheDir, "subtitles").apply { mkdirs() }
             val targetFile = File(subtitleDir, fileName)
-            targetFile.writeText(srtContent, Charsets.UTF_8)
+            targetFile.writeText(content, Charsets.UTF_8)
 
             val contentUri = FileProvider.getUriForFile(
                 context,

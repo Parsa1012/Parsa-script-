@@ -20,15 +20,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,14 +42,19 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -64,19 +73,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.data.media.LiveDubbingSpeaker
+import com.example.model.AiSettingsState
 import com.example.model.FailoverTrace
 import com.example.model.LiveWatchMode
 import com.example.model.SubtitleCue
 import com.example.ui.viewmodel.SubtitleSideEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import java.util.Locale
 
 @kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
@@ -91,17 +104,21 @@ fun VideoPlayerSection(
     bufferedChunkCount: Int,
     hasCuesToTranslate: Boolean,
     isTranslatingCues: Boolean,
-    currentTargetLanguage: String,
+    aiSettings: AiSettingsState,
     lastFailoverTrace: FailoverTrace?,
     sideEffects: SharedFlow<SubtitleSideEffect>,
     onModeSelected: (LiveWatchMode, currentPositionMs: Long) -> Unit,
     onPositionTick: (positionMs: Long, isPlaying: Boolean) -> SubtitleCue?,
     onTranslateCues: (targetLanguage: String) -> Unit,
     onClearSubtitles: () -> Unit,
+    onUpdateSubtitleAppearance: (fontSizeSp: Float, showBilingual: Boolean) -> Unit,
+    onUpdateDubbingSettings: (speechRate: Float, originalVolumeDuck: Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var isDubSpeaking by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var showAppearanceControls by remember { mutableStateOf(false) }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build()
@@ -113,8 +130,12 @@ fun VideoPlayerSection(
         }
     }
 
-    LaunchedEffect(currentTargetLanguage) {
-        dubSpeaker.updateLanguage(currentTargetLanguage)
+    LaunchedEffect(aiSettings.targetLanguage) {
+        dubSpeaker.updateLanguage(aiSettings.targetLanguage)
+    }
+
+    LaunchedEffect(aiSettings.dubSpeechRate) {
+        dubSpeaker.updateSpeechRate(aiSettings.dubSpeechRate)
     }
 
     LaunchedEffect(videoUri) {
@@ -125,10 +146,10 @@ fun VideoPlayerSection(
     }
 
     // Duck original video audio while TTS Persian dubbing is actively speaking.
-    LaunchedEffect(liveWatchMode, isDubSpeaking) {
+    LaunchedEffect(liveWatchMode, isDubSpeaking, aiSettings.dubOriginalVolumeDuck) {
         exoPlayer.volume = when {
-            liveWatchMode == LiveWatchMode.LIVE_DUB && isDubSpeaking -> 0.12f
-            liveWatchMode == LiveWatchMode.LIVE_DUB -> 0.35f
+            liveWatchMode == LiveWatchMode.LIVE_DUB && isDubSpeaking -> aiSettings.dubOriginalVolumeDuck
+            liveWatchMode == LiveWatchMode.LIVE_DUB -> (aiSettings.dubOriginalVolumeDuck + 0.25f).coerceAtMost(0.55f)
             else -> 1.0f
         }
         if (liveWatchMode != LiveWatchMode.LIVE_DUB) {
@@ -136,7 +157,7 @@ fun VideoPlayerSection(
         }
     }
 
-    // Handle ViewModel pause/resume commands for look-ahead chunk loading.
+    // Handle ViewModel pause/resume/seek commands.
     LaunchedEffect(Unit) {
         sideEffects.collect { effect ->
             when (effect) {
@@ -146,6 +167,10 @@ fun VideoPlayerSection(
                 }
                 SubtitleSideEffect.ResumeVideo -> {
                     exoPlayer.play()
+                }
+                is SubtitleSideEffect.SeekVideoTo -> {
+                    dubSpeaker.stop()
+                    exoPlayer.seekTo(effect.positionMs)
                 }
                 else -> Unit
             }
@@ -171,6 +196,34 @@ fun VideoPlayerSection(
         onDispose {
             dubSpeaker.release()
             exoPlayer.release()
+        }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .safeDrawingPadding(),
+                color = Color.Black
+            ) {
+                VideoViewportBox(
+                    exoPlayer = exoPlayer,
+                    isFullscreen = true,
+                    isChunkBuffering = isChunkBuffering,
+                    bufferingMessage = bufferingMessage,
+                    activeSubtitleText = activeSubtitleText,
+                    activeEnglishText = activeEnglishText,
+                    subtitleFontSizeSp = aiSettings.subtitleFontSizeSp + 2f,
+                    showBilingualOverlay = aiSettings.showBilingualOverlay,
+                    onToggleFullscreen = { isFullscreen = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 
@@ -208,7 +261,7 @@ fun VideoPlayerSection(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
-                        androidx.compose.material3.TextButton(
+                        TextButton(
                             onClick = onClearSubtitles,
                             modifier = Modifier.heightIn(min = 40.dp)
                         ) {
@@ -223,106 +276,41 @@ fun VideoPlayerSection(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Video viewport + Subtitle Overlay + Chunk Loading Overlay
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black)
-                    .testTag("video_player_box")
-            ) {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = exoPlayer
-                                useController = true
-                                keepScreenOn = true
-                                layoutParams = FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
+            if (!isFullscreen) {
+                VideoViewportBox(
+                    exoPlayer = exoPlayer,
+                    isFullscreen = false,
+                    isChunkBuffering = isChunkBuffering,
+                    bufferingMessage = bufferingMessage,
+                    activeSubtitleText = activeSubtitleText,
+                    activeEnglishText = activeEnglishText,
+                    subtitleFontSizeSp = aiSettings.subtitleFontSizeSp,
+                    showBilingualOverlay = aiSettings.showBilingualOverlay,
+                    onToggleFullscreen = { isFullscreen = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(14.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "در حال پخش تمام‌صفحه...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
                     )
-                }
-
-                // Live Subtitle / Dubbing Caption Overlay
-                if (!activeSubtitleText.isNullOrBlank() && !isChunkBuffering) {
-                    Surface(
-                        color = Color(0xCC0B111C),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 38.dp)
-                            .testTag("live_subtitle_overlay")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = activeSubtitleText,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color(0xFFFDE68A),
-                                textAlign = TextAlign.Center
-                            )
-                            if (!activeEnglishText.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Text(
-                                        text = activeEnglishText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFE2E8F0),
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Look-Ahead Buffering Overlay (pauses video -> loads next piece -> auto-plays)
-                if (isChunkBuffering) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xBB0B111C))
-                            .testTag("chunk_buffering_overlay"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(16.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 3.dp
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = bufferingMessage ?: "در حال پردازش قطعه پیش رو...",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "ویدیو پس از آماده شدن این قطعه خودکار پخش می‌شود",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFCBD5E1),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Mode switcher chips: Normal / Live Transcribe / Live Dubbing
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -386,11 +374,30 @@ fun VideoPlayerSection(
                     )
                 )
 
+                FilterChip(
+                    selected = showAppearanceControls,
+                    onClick = { showAppearanceControls = !showAppearanceControls },
+                    label = { Text("ظاهر و صدا") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("player_appearance_chip")
+                )
+
                 if (liveWatchMode != LiveWatchMode.NORMAL) {
                     FilterChip(
                         selected = false,
                         onClick = {
-                            onModeSelected(LiveWatchMode.NORMAL, exoPlayer.currentPosition.coerceAtLeast(0L))
+                            onModeSelected(
+                                LiveWatchMode.NORMAL,
+                                exoPlayer.currentPosition.coerceAtLeast(0L)
+                            )
                         },
                         label = { Text("پخش عادی") },
                         leadingIcon = {
@@ -402,6 +409,79 @@ fun VideoPlayerSection(
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
+                }
+            }
+
+            // Collapsible Subtitle Appearance & Dubbing Audio Controls
+            AnimatedVisibility(visible = showAppearanceControls) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "اندازه فونت زیرنویس: ${aiSettings.subtitleFontSizeSp.toInt()} sp",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = aiSettings.subtitleFontSizeSp,
+                            onValueChange = { newSize ->
+                                onUpdateSubtitleAppearance(newSize, aiSettings.showBilingualOverlay)
+                            },
+                            valueRange = 12f..24f
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "نمایش هم‌زمان متن انگلیسی زیر زیرنویس فارسی",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = aiSettings.showBilingualOverlay,
+                                onCheckedChange = { bilingual ->
+                                    onUpdateSubtitleAppearance(aiSettings.subtitleFontSizeSp, bilingual)
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "سرعت گوینده دوبله: %.2fx",
+                                aiSettings.dubSpeechRate
+                            ),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = aiSettings.dubSpeechRate,
+                            onValueChange = { rate ->
+                                onUpdateDubbingSettings(rate, aiSettings.dubOriginalVolumeDuck)
+                            },
+                            valueRange = 0.8f..1.5f
+                        )
+
+                        Text(
+                            text = "شدت صدای اصلی فیلم هنگام دوبله: ${(aiSettings.dubOriginalVolumeDuck * 100).toInt()}٪",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = aiSettings.dubOriginalVolumeDuck,
+                            onValueChange = { duck ->
+                                onUpdateDubbingSettings(aiSettings.dubSpeechRate, duck)
+                            },
+                            valueRange = 0f..0.5f
+                        )
+                    }
                 }
             }
 
@@ -451,8 +531,8 @@ fun VideoPlayerSection(
                         )
                     }
                     var expanded by remember { mutableStateOf(false) }
-                    var selectedLanguage by remember(currentTargetLanguage) {
-                        mutableStateOf(currentTargetLanguage)
+                    var selectedLanguage by remember(aiSettings.targetLanguage) {
+                        mutableStateOf(aiSettings.targetLanguage)
                     }
 
                     Surface(
@@ -537,6 +617,150 @@ fun VideoPlayerSection(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoViewportBox(
+    exoPlayer: ExoPlayer,
+    isFullscreen: Boolean,
+    isChunkBuffering: Boolean,
+    bufferingMessage: String?,
+    activeSubtitleText: String?,
+    activeEnglishText: String?,
+    subtitleFontSizeSp: Float,
+    showBilingualOverlay: Boolean,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .testTag(if (isFullscreen) "fullscreen_player_box" else "video_player_box")
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = true
+                        keepScreenOn = true
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                onRelease = { view ->
+                    view.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Fullscreen toggle button
+        FilledTonalIconButton(
+            onClick = onToggleFullscreen,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .size(44.dp)
+                .testTag("toggle_fullscreen_button"),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = Color(0x990B111C),
+                contentColor = Color.White
+            )
+        ) {
+            Icon(
+                imageVector = if (isFullscreen) {
+                    Icons.Filled.FullscreenExit
+                } else {
+                    Icons.Filled.Fullscreen
+                },
+                contentDescription = if (isFullscreen) "خروج از تمام‌صفحه" else "نمایش تمام‌صفحه"
+            )
+        }
+
+        // Live Subtitle / Dubbing Caption Overlay
+        if (!activeSubtitleText.isNullOrBlank() && !isChunkBuffering) {
+            Surface(
+                color = Color(0xCC0B111C),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = if (isFullscreen) 54.dp else 38.dp)
+                    .testTag("live_subtitle_overlay")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = activeSubtitleText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = subtitleFontSizeSp.sp,
+                            lineHeight = (subtitleFontSizeSp + 8f).sp
+                        ),
+                        color = Color(0xFFFDE68A),
+                        textAlign = TextAlign.Center
+                    )
+                    if (showBilingualOverlay && !activeEnglishText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = activeEnglishText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = (subtitleFontSizeSp - 3f).coerceAtLeast(10f).sp
+                                ),
+                                color = Color(0xFFE2E8F0),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Look-Ahead Buffering Overlay
+        if (isChunkBuffering) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB0B111C))
+                    .testTag("chunk_buffering_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 3.dp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = bufferingMessage ?: "در حال پردازش قطعه پیش رو...",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "ویدیو پس از آماده شدن این قطعه خودکار پخش می‌شود",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFCBD5E1),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }

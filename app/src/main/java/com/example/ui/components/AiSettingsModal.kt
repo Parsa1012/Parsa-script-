@@ -19,10 +19,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +75,7 @@ fun AiSettingsModal(
     onRemoveApiKey: (id: String) -> Unit,
     onToggleApiKey: (id: String, enabled: Boolean) -> Unit,
     onMoveApiKey: (id: String, direction: Int) -> Unit,
+    onResetKeyCooldowns: () -> Unit,
     onUpdateModelsForTask: (task: AiTaskType, models: List<String>) -> Unit,
     onToggleAutoFailover: (Boolean) -> Unit,
     onChunkDurationChange: (Int) -> Unit,
@@ -93,7 +97,6 @@ fun AiSettingsModal(
                 color = MaterialTheme.colorScheme.background
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Header
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         tonalElevation = 4.dp
@@ -132,7 +135,6 @@ fun AiSettingsModal(
                     ) {
                         item { Spacer(modifier = Modifier.height(4.dp)) }
 
-                        // Auto failover & Chunk size card
                         item {
                             Card(
                                 shape = RoundedCornerShape(16.dp),
@@ -157,7 +159,7 @@ fun AiSettingsModal(
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = "در صورت خطا یا Rate Limit، به‌صورت خودکار کلید بعدی و سپس مدل اولویت دوم امتحان می‌شود.",
+                                                text = "در صورت خطا یا Rate Limit، کلید ۴۲۹ به‌مدت ۶۰ ثانیه استراحت می‌کند و خودکار سراغ کلید و مدل بعدی می‌رود.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -193,7 +195,6 @@ fun AiSettingsModal(
                             }
                         }
 
-                        // API Keys section
                         item {
                             Card(
                                 shape = RoundedCornerShape(16.dp),
@@ -206,22 +207,42 @@ fun AiSettingsModal(
                                 )
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Key,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "کلیدهای Google AI API (${settings.apiKeys.size})",
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Key,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "کلیدهای Google AI API (${settings.apiKeys.size})",
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        }
+                                        if (settings.apiKeys.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = onResetKeyCooldowns,
+                                                modifier = Modifier.heightIn(min = 44.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Refresh,
+                                                    contentDescription = "ریست وضعیت کلیدها",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("ریست وضعیت")
+                                            }
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "می‌توانید چند کلید وارد کنید؛ در صورت پر شدن سهمیه یا خطا، سیستم خودکار سراغ کلید بعدی می‌رود.",
+                                        text = "می‌توانید چند کلید وارد کنید؛ آمار درخواست‌های موفق/ناموفق و وضعیت استراحت ۶۰ ثانیه‌ای هر کلید نمایش داده می‌شود.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -342,7 +363,6 @@ fun AiSettingsModal(
                             }
                         }
 
-                        // Model priority chains per task
                         AiTaskType.entries.forEach { task ->
                             item(key = "models_${task.name}") {
                                 ModelPriorityCard(
@@ -371,6 +391,10 @@ private fun ApiKeyRow(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val nowMs = System.currentTimeMillis()
+    val inCooldown = entry.isInCooldown(nowMs)
+    val remainingSec = entry.remainingCooldownSeconds(nowMs)
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -399,12 +423,18 @@ private fun ApiKeyRow(
                         ApiKeyStatus.RATE_LIMITED -> MaterialTheme.colorScheme.primary
                         ApiKeyStatus.UNAUTHORIZED, ApiKeyStatus.ERROR -> MaterialTheme.colorScheme.error
                     }
-                    Text(
-                        text = if (entry.lastStatusMessage.isNotBlank()) {
-                            "${entry.lastStatus.labelFa}: ${entry.lastStatusMessage}"
+                    val statusLine = buildString {
+                        if (inCooldown) {
+                            append("در حال استراحت: ${remainingSec}ث")
+                        } else if (entry.lastStatusMessage.isNotBlank()) {
+                            append("${entry.lastStatus.labelFa}: ${entry.lastStatusMessage}")
                         } else {
-                            entry.lastStatus.labelFa
-                        },
+                            append(entry.lastStatus.labelFa)
+                        }
+                        append(" • موفق: ${entry.successCount} | ناموفق: ${entry.failureCount}")
+                    }
+                    Text(
+                        text = statusLine,
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor
                     )
@@ -445,6 +475,8 @@ private fun ModelPriorityCard(
     onUpdateModels: (List<String>) -> Unit
 ) {
     var newModelName by remember { mutableStateOf("") }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var editingText by remember { mutableStateOf("") }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -463,7 +495,10 @@ private fun ModelPriorityCard(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = { onUpdateModels(task.defaultModels) },
+                    onClick = {
+                        editingIndex = null
+                        onUpdateModels(task.defaultModels)
+                    },
                     modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Icon(
@@ -485,6 +520,7 @@ private fun ModelPriorityCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 models.forEachIndexed { index, modelName ->
+                    val isEditingThis = editingIndex == index
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -492,7 +528,7 @@ private fun ModelPriorityCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
@@ -507,59 +543,99 @@ private fun ModelPriorityCard(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(
-                                    text = modelName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (index > 0) {
-                                        val mutable = models.toMutableList()
-                                        val moved = mutable.removeAt(index)
-                                        mutable.add(index - 1, moved)
-                                        onUpdateModels(mutable)
-                                    }
-                                },
-                                enabled = index > 0,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Filled.ArrowUpward, contentDescription = "بالا")
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (index < models.lastIndex) {
-                                        val mutable = models.toMutableList()
-                                        val moved = mutable.removeAt(index)
-                                        mutable.add(index + 1, moved)
-                                        onUpdateModels(mutable)
-                                    }
-                                },
-                                enabled = index < models.lastIndex,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Filled.ArrowDownward, contentDescription = "پایین")
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (models.size > 1) {
-                                        onUpdateModels(models.filterIndexed { i, _ -> i != index })
-                                    }
-                                },
-                                enabled = models.size > 1,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "حذف مدل",
-                                    tint = if (models.size > 1) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                                    }
-                                )
+
+                            if (isEditingThis) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    OutlinedTextField(
+                                        value = editingText,
+                                        onValueChange = { editingText = it },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val clean = editingText.trim()
+                                        if (clean.isNotEmpty()) {
+                                            val updated = models.toMutableList()
+                                            updated[index] = clean
+                                            onUpdateModels(updated)
+                                        }
+                                        editingIndex = null
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "ذخیره نام مدل",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = modelName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingIndex = index
+                                        editingText = modelName
+                                    },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "ویرایش نام مدل")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (index > 0) {
+                                            val mutable = models.toMutableList()
+                                            val moved = mutable.removeAt(index)
+                                            mutable.add(index - 1, moved)
+                                            onUpdateModels(mutable)
+                                        }
+                                    },
+                                    enabled = index > 0,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Filled.ArrowUpward, contentDescription = "بالا")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (index < models.lastIndex) {
+                                            val mutable = models.toMutableList()
+                                            val moved = mutable.removeAt(index)
+                                            mutable.add(index + 1, moved)
+                                            onUpdateModels(mutable)
+                                        }
+                                    },
+                                    enabled = index < models.lastIndex,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Filled.ArrowDownward, contentDescription = "پایین")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (models.size > 1) {
+                                            onUpdateModels(models.filterIndexed { i, _ -> i != index })
+                                        }
+                                    },
+                                    enabled = models.size > 1,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = "حذف مدل",
+                                        tint = if (models.size > 1) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

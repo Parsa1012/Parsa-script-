@@ -4,7 +4,6 @@ import android.util.Base64
 import com.example.data.media.AudioChunkPayload
 import com.example.model.AiSettingsState
 import com.example.model.AiTaskType
-import com.example.model.ApiKeyStatus
 import com.example.model.FailoverTrace
 import com.example.model.SubtitleCue
 import org.json.JSONArray
@@ -21,7 +20,7 @@ data class TranslationAiResult(
 )
 
 /**
- * Orchestrates audio chunk transcription, live chunk dubbing translation,
+ * Orchestrates context-aware audio chunk transcription, live chunk dubbing translation,
  * colloquial subtitle translation, and connection testing via GeminiDirectClient.
  */
 class GeminiSubtitleAiRepository(
@@ -32,13 +31,17 @@ class GeminiSubtitleAiRepository(
         chunk: AudioChunkPayload,
         targetLanguage: String,
         settings: AiSettingsState,
-        onKeyStatusUpdate: suspend (keyId: String, status: ApiKeyStatus, msg: String) -> Unit
+        previousCuesContext: List<SubtitleCue> = emptyList(),
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
     ): Result<ChunkAiResult> {
         val chunkDurationMs = (chunk.endMs - chunk.startMs).coerceAtLeast(1_000L)
+        val contextBlock = buildPrecedingContextPrompt(previousCuesContext)
         val prompt = """
             Listen carefully to this audio clip (duration: ${chunkDurationMs}ms).
             Transcribe every spoken English phrase with accurate millisecond timestamps relative to the start of THIS clip (0 to $chunkDurationMs).
             Also provide a concise, natural subtitle translation in "$targetLanguage" suitable for displaying on screen while watching.
+            Keep tone, pronouns, formality, and terminology consistent with any preceding dialogue context below.
+            $contextBlock
             If there is only music or silence, return an empty cues array.
             Return strict JSON only.
         """.trimIndent()
@@ -96,7 +99,7 @@ class GeminiSubtitleAiRepository(
             task = AiTaskType.TRANSCRIBE,
             settings = settings,
             requestBodyJson = requestJson,
-            onKeyStatusUpdate = onKeyStatusUpdate
+            onKeyOutcome = onKeyOutcome
         ).mapCatching { output ->
             val cues = parseChunkCues(output.text, chunk.startMs, chunkDurationMs, isDubMode = false)
             ChunkAiResult(cues = cues, trace = output.trace)
@@ -107,13 +110,16 @@ class GeminiSubtitleAiRepository(
         chunk: AudioChunkPayload,
         targetLanguage: String,
         settings: AiSettingsState,
-        onKeyStatusUpdate: suspend (keyId: String, status: ApiKeyStatus, msg: String) -> Unit
+        previousCuesContext: List<SubtitleCue> = emptyList(),
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
     ): Result<ChunkAiResult> {
         val chunkDurationMs = (chunk.endMs - chunk.startMs).coerceAtLeast(1_000L)
+        val contextBlock = buildPrecedingContextPrompt(previousCuesContext)
         val prompt = """
             You are a real-time movie voice dubbing translator.
             Listen to this ${chunkDurationMs}ms audio segment.
-            Extract spoken English lines with start/end millisecond offsets (0 to $chunkDurationMs) and translate each line into natural, fast-to-speak, colloquial dubbing speech in "$targetLanguage" (matching tone, emotion, and timing so it can be spoken aloud in sync with the scene).
+            Extract spoken English lines with start/end millisecond offsets (0 to $chunkDurationMs) and translate each line into natural, fast-to-speak, colloquial dubbing speech in "$targetLanguage" (matching tone, emotion, pronouns, and timing so it can be spoken aloud in sync with the scene).
+            $contextBlock
             If there is no speech in this segment, return an empty cues array.
             Return strict JSON only.
         """.trimIndent()
@@ -171,7 +177,7 @@ class GeminiSubtitleAiRepository(
             task = AiTaskType.LIVE_DUB,
             settings = settings,
             requestBodyJson = requestJson,
-            onKeyStatusUpdate = onKeyStatusUpdate
+            onKeyOutcome = onKeyOutcome
         ).mapCatching { output ->
             val cues = parseChunkCues(output.text, chunk.startMs, chunkDurationMs, isDubMode = true)
             ChunkAiResult(cues = cues, trace = output.trace)
@@ -182,7 +188,7 @@ class GeminiSubtitleAiRepository(
         cues: List<SubtitleCue>,
         targetLanguage: String,
         settings: AiSettingsState,
-        onKeyStatusUpdate: suspend (keyId: String, status: ApiKeyStatus, msg: String) -> Unit
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
     ): Result<TranslationAiResult> {
         if (cues.isEmpty()) {
             return Result.failure(
@@ -206,6 +212,7 @@ class GeminiSubtitleAiRepository(
             Translate the following English dialogue lines into "$targetLanguage".
             Style guidelines:
             - Make the translation completely natural, fluent, colloquial, and situation-aware — NOT stiff, literal, or robotic.
+            - Keep continuity across consecutive lines (pronouns, character tone, formal vs informal).
             - If translating to Persian, use authentic everyday Persian/Iranian conversational phrasing and idioms that fit the scene's emotion and context, while keeping each subtitle short and easy to read on screen.
             - Preserve every "index" accurately.
             Input lines JSON:
@@ -269,7 +276,7 @@ class GeminiSubtitleAiRepository(
             task = AiTaskType.SUBTITLE_TRANSLATE,
             settings = settings,
             requestBodyJson = requestJson,
-            onKeyStatusUpdate = onKeyStatusUpdate
+            onKeyOutcome = onKeyOutcome
         ).mapCatching { output ->
             val cleanJson = stripPossibleFences(output.text)
             val root = JSONObject(cleanJson)
@@ -289,7 +296,7 @@ class GeminiSubtitleAiRepository(
 
     suspend fun testConnection(
         settings: AiSettingsState,
-        onKeyStatusUpdate: suspend (keyId: String, status: ApiKeyStatus, msg: String) -> Unit
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
     ): Result<FailoverTrace> {
         val requestJson = JSONObject().apply {
             put(
@@ -315,8 +322,19 @@ class GeminiSubtitleAiRepository(
             task = AiTaskType.SUBTITLE_TRANSLATE,
             settings = settings,
             requestBodyJson = requestJson,
-            onKeyStatusUpdate = onKeyStatusUpdate
+            onKeyOutcome = onKeyOutcome
         ).map { it.trace }
+    }
+
+    private fun buildPrecedingContextPrompt(previousCues: List<SubtitleCue>): String {
+        if (previousCues.isEmpty()) return ""
+        val lines = previousCues.takeLast(3).joinToString("\n") { cue ->
+            "- [EN]: ${cue.englishText} => [Translated]: ${cue.persianText}"
+        }
+        return """
+            Preceding dialogue context from the previous seconds (DO NOT re-include these in your output; use only for tone/pronoun continuity):
+            $lines
+        """.trimIndent()
     }
 
     private fun buildAudioJsonRequest(

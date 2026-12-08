@@ -61,6 +61,13 @@ class LiveDubbingSpeaker(
         }
     }
 
+    fun updateSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.8f, 1.5f)
+        if (isReady) {
+            tts?.setSpeechRate(clamped)
+        }
+    }
+
     private fun applyLocale(locale: Locale) {
         val res = tts?.setLanguage(locale)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {

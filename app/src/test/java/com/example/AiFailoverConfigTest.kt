@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.data.ai.GeminiDirectClient
 import com.example.data.settings.AiSettingsStore
 import com.example.model.AiSettingsState
 import com.example.model.AiTaskType
+import com.example.model.ApiKeyEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,5 +35,19 @@ class AiFailoverConfigTest {
         assertTrue(masked.endsWith("2345"))
         assertTrue(masked.contains("••••••"))
         assertEquals("••••", AiSettingsStore.maskKey("short"))
+    }
+
+    @Test
+    fun orderKeysWithCooldown_putsReadyKeysFirstAndSortsCooledDownByEarliestExpiry() {
+        val now = 1_000_000L
+        val keys = listOf(
+            ApiKeyEntry(id = "k1", label = "Key 1", key = "a1", cooldownUntilEpochMs = now + 50_000L),
+            ApiKeyEntry(id = "k2", label = "Key 2", key = "a2", cooldownUntilEpochMs = now + 10_000L),
+            ApiKeyEntry(id = "k3", label = "Key 3", key = "a3", cooldownUntilEpochMs = 0L),
+            ApiKeyEntry(id = "k4", label = "Key 4", key = "a4", cooldownUntilEpochMs = now - 1_000L)
+        )
+
+        val ordered = GeminiDirectClient.orderKeysWithCooldown(keys, now)
+        assertEquals(listOf("k3", "k4", "k2", "k1"), ordered.map { it.id })
     }
 }

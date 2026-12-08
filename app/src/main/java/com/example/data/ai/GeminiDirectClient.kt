@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import com.example.model.AiSettingsState
 import com.example.model.AiTaskType
+import com.example.model.ApiKeyEntry
 import com.example.model.ApiKeyStatus
 import com.example.model.FailoverTrace
 import kotlinx.coroutines.Dispatchers
@@ -21,8 +22,17 @@ data class GeminiCallOutput(
     val trace: FailoverTrace
 )
 
+data class KeyOutcomeUpdate(
+    val keyId: String,
+    val status: ApiKeyStatus,
+    val message: String,
+    val isSuccess: Boolean,
+    val cooldownMs: Long = 0L
+)
+
 /**
- * Direct Google Gemini REST client featuring automatic multi-key rotation and
+ * Direct Google Gemini REST client featuring automatic multi-key rotation,
+ * 60-second smart cooldown skipping for rate-limited (429) keys, and
  * prioritized multi-model failover per task.
  */
 class GeminiDirectClient {
@@ -37,7 +47,7 @@ class GeminiDirectClient {
         task: AiTaskType,
         settings: AiSettingsState,
         requestBodyJson: JSONObject,
-        onKeyStatusUpdate: suspend (keyId: String, status: ApiKeyStatus, msg: String) -> Unit
+        onKeyOutcome: suspend (KeyOutcomeUpdate) -> Unit
     ): Result<GeminiCallOutput> = withContext(Dispatchers.IO) {
         val activeKeys = settings.apiKeys.filter { it.enabled && it.key.isNotBlank() }
         if (activeKeys.isEmpty()) {
@@ -55,7 +65,11 @@ class GeminiDirectClient {
             ?: task.defaultModels
 
         val modelsToTry = if (settings.autoFailoverEnabled) models else models.take(1)
-        val keysToTry = if (settings.autoFailoverEnabled) activeKeys else activeKeys.take(1)
+        val keysToTry = if (settings.autoFailoverEnabled) {
+            orderKeysWithCooldown(activeKeys)
+        } else {
+            activeKeys.take(1)
+        }
 
         val payloadString = requestBodyJson.toString()
         val mediaType = "application/json; charset=utf-8".toMediaType()
@@ -83,16 +97,15 @@ class GeminiDirectClient {
                         if (response.isSuccessful) {
                             val extractedText = extractCandidateText(responseBody)
                             if (extractedText.isNotBlank()) {
-                                onKeyStatusUpdate(
-                                    keyEntry.id,
-                                    ApiKeyStatus.ACTIVE,
-                                    "موفق ($modelName)"
+                                onKeyOutcome(
+                                    KeyOutcomeUpdate(
+                                        keyId = keyEntry.id,
+                                        status = ApiKeyStatus.ACTIVE,
+                                        message = "موفق ($modelName)",
+                                        isSuccess = true
+                                    )
                                 )
-                                val switchNote = if (switchEvents.isNotEmpty()) {
-                                    switchEvents.last()
-                                } else {
-                                    null
-                                }
+                                val switchNote = switchEvents.lastOrNull()
                                 return@withContext Result.success(
                                     GeminiCallOutput(
                                         text = extractedText,
@@ -105,7 +118,14 @@ class GeminiDirectClient {
                                 )
                             } else {
                                 lastErrorMsg = "پاسخ خالی از مدل $modelName"
-                                onKeyStatusUpdate(keyEntry.id, ApiKeyStatus.ERROR, lastErrorMsg)
+                                onKeyOutcome(
+                                    KeyOutcomeUpdate(
+                                        keyId = keyEntry.id,
+                                        status = ApiKeyStatus.ERROR,
+                                        message = lastErrorMsg,
+                                        isSuccess = false
+                                    )
+                                )
                                 switchEvents.add("$modelName / ${keyEntry.label}: پاسخ خالی")
                             }
                         } else {
@@ -114,18 +134,25 @@ class GeminiDirectClient {
 
                             when (response.code) {
                                 429 -> {
-                                    onKeyStatusUpdate(
-                                        keyEntry.id,
-                                        ApiKeyStatus.RATE_LIMITED,
-                                        "محدودیت نرخ (429)"
+                                    onKeyOutcome(
+                                        KeyOutcomeUpdate(
+                                            keyId = keyEntry.id,
+                                            status = ApiKeyStatus.RATE_LIMITED,
+                                            message = "خنک‌سازی ۶۰ ثانیه‌ای (429)",
+                                            isSuccess = false,
+                                            cooldownMs = RATE_LIMIT_COOLDOWN_MS
+                                        )
                                     )
-                                    switchEvents.add("${keyEntry.label} به محدودیت 429 خورد")
+                                    switchEvents.add("${keyEntry.label} به محدودیت 429 خورد (استراحت ۶۰ث)")
                                 }
                                 401, 403 -> {
-                                    onKeyStatusUpdate(
-                                        keyEntry.id,
-                                        ApiKeyStatus.UNAUTHORIZED,
-                                        "کلید نامعتبر (${response.code})"
+                                    onKeyOutcome(
+                                        KeyOutcomeUpdate(
+                                            keyId = keyEntry.id,
+                                            status = ApiKeyStatus.UNAUTHORIZED,
+                                            message = "کلید نامعتبر (${response.code})",
+                                            isSuccess = false
+                                        )
                                     )
                                     switchEvents.add("${keyEntry.label} نامعتبر بود (${response.code})")
                                 }
@@ -142,10 +169,13 @@ class GeminiDirectClient {
                                         modelNotFound = true
                                         switchEvents.add("مدل $modelName پشتیبانی نشد؛ سوییچ به اولویت بعدی")
                                     } else {
-                                        onKeyStatusUpdate(
-                                            keyEntry.id,
-                                            ApiKeyStatus.ERROR,
-                                            "خطای ${response.code}"
+                                        onKeyOutcome(
+                                            KeyOutcomeUpdate(
+                                                keyId = keyEntry.id,
+                                                status = ApiKeyStatus.ERROR,
+                                                message = "خطای ${response.code}",
+                                                isSuccess = false
+                                            )
                                         )
                                         switchEvents.add("${keyEntry.label}: خطای ${response.code}")
                                     }
@@ -154,17 +184,21 @@ class GeminiDirectClient {
                         }
                     }
                 } catch (e: IOException) {
-                    lastErrorMsg = "[$modelName | ${keyEntry.label}] خطای شبکه: ${e.localizedMessage ?: "Timeout"}"
-                    onKeyStatusUpdate(keyEntry.id, ApiKeyStatus.ERROR, "خطای شبکه")
+                    lastErrorMsg =
+                        "[$modelName | ${keyEntry.label}] خطای شبکه: ${e.localizedMessage ?: "Timeout"}"
+                    onKeyOutcome(
+                        KeyOutcomeUpdate(
+                            keyId = keyEntry.id,
+                            status = ApiKeyStatus.ERROR,
+                            message = "خطای شبکه",
+                            isSuccess = false
+                        )
+                    )
                     switchEvents.add("${keyEntry.label}: خطای شبکه")
                 }
 
                 if (modelNotFound) break
-
-                if (keyIndex < keysToTry.lastIndex) {
-                    // Continue automatically to next API key for the same model.
-                    continue
-                }
+                if (keyIndex < keysToTry.lastIndex) continue
             }
 
             if (modelIndex < modelsToTry.lastIndex) {
@@ -206,6 +240,25 @@ class GeminiDirectClient {
             root.optJSONObject("error")?.optString("message").orEmpty().ifBlank { "HTTP $code" }
         } catch (_: Exception) {
             "HTTP $code"
+        }
+    }
+
+    companion object {
+        const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+
+        /**
+         * Places keys NOT in rate-limit cooldown first; keeps cooled-down keys at the tail
+         * (sorted by earliest cooldown expiry) so a single-key user isn't permanently blocked.
+         */
+        fun orderKeysWithCooldown(
+            keys: List<ApiKeyEntry>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<ApiKeyEntry> {
+            val readyKeys = keys.filter { !it.isInCooldown(nowMs) }
+            val cooledDownKeys = keys
+                .filter { it.isInCooldown(nowMs) }
+                .sortedBy { it.cooldownUntilEpochMs }
+            return readyKeys + cooledDownKeys
         }
     }
 }
