@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.model.SubtitleCue
 import com.example.model.VideoMetadata
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +24,7 @@ data class CachedVideoProject(
 object VideoProjectCacheStore {
 
     private const val CACHE_DIR_NAME = "subtitle_project_cache"
+    private val ioMutex = Mutex()
 
     suspend fun save(
         context: Context,
@@ -29,40 +32,42 @@ object VideoProjectCacheStore {
         cues: List<SubtitleCue>,
         bufferedChunkIndices: Set<Int>
     ) = withContext(Dispatchers.IO) {
-        try {
-            val file = cacheFileFor(context, video)
-            if (cues.isEmpty() && bufferedChunkIndices.isEmpty()) {
-                if (file.exists()) file.delete()
-                return@withContext
-            }
+        ioMutex.withLock {
+            try {
+                val file = cacheFileFor(context, video)
+                if (cues.isEmpty() && bufferedChunkIndices.isEmpty()) {
+                    if (file.exists()) file.delete()
+                    return@withLock
+                }
 
-            val root = JSONObject().apply {
-                put("displayName", video.displayName)
-                put("durationMs", video.durationMs)
-                put("sizeBytes", video.sizeBytes)
-                put(
-                    "bufferedChunks",
-                    JSONArray().apply { bufferedChunkIndices.sorted().forEach { put(it) } }
-                )
-                put(
-                    "cues",
-                    JSONArray().apply {
-                        cues.forEach { cue ->
-                            put(
-                                JSONObject().apply {
-                                    put("index", cue.index)
-                                    put("startTimeMs", cue.startTimeMs)
-                                    put("endTimeMs", cue.endTimeMs)
-                                    put("englishText", cue.englishText)
-                                    put("persianText", cue.persianText)
-                                }
-                            )
+                val root = JSONObject().apply {
+                    put("displayName", video.displayName)
+                    put("durationMs", video.durationMs)
+                    put("sizeBytes", video.sizeBytes)
+                    put(
+                        "bufferedChunks",
+                        JSONArray().apply { bufferedChunkIndices.sorted().forEach { put(it) } }
+                    )
+                    put(
+                        "cues",
+                        JSONArray().apply {
+                            cues.forEach { cue ->
+                                put(
+                                    JSONObject().apply {
+                                        put("index", cue.index)
+                                        put("startTimeMs", cue.startTimeMs)
+                                        put("endTimeMs", cue.endTimeMs)
+                                        put("englishText", cue.englishText)
+                                        put("persianText", cue.persianText)
+                                    }
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
+                file.writeText(root.toString(), Charsets.UTF_8)
+            } catch (_: Exception) {
             }
-            file.writeText(root.toString(), Charsets.UTF_8)
-        } catch (_: Exception) {
         }
     }
 

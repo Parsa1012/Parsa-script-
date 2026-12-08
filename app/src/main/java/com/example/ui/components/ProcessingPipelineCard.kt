@@ -44,6 +44,7 @@ import com.example.model.ProcessingUiState
 @Composable
 fun ProcessingPipelineCard(
     hasVideoSelected: Boolean,
+    chunkDurationSec: Int,
     processingState: ProcessingUiState,
     batchProgressText: String? = null,
     onStartProcessing: () -> Unit,
@@ -60,14 +61,12 @@ fun ProcessingPipelineCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "۲. پردازش و تولید زیرنویس فارسی",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
             if (!isProcessing) {
+                val chunkLabel = if (chunkDurationSec == 60) {
+                    "چانک ۱ دقیقه‌ای"
+                } else {
+                    "چانک $chunkDurationSec ثانیه‌ای"
+                }
                 Button(
                     onClick = onStartProcessing,
                     enabled = hasVideoSelected,
@@ -88,7 +87,7 @@ fun ProcessingPipelineCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = stringResource(R.string.start_processing),
+                        text = "ساخت کامل زیرنویس ($chunkLabel)",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

@@ -95,7 +95,7 @@ data class AiSettingsState(
     val modelsByTask: Map<AiTaskType, List<String>> = AiTaskType.entries.associateWith { it.defaultModels },
     val autoFailoverEnabled: Boolean = true,
     val targetLanguage: String = "فارسی عامیانه (روان با اصطلاحات ایرانی)",
-    val chunkDurationSec: Int = 12,
+    val chunkDurationSec: Int = 60,
     val subtitleFontSizeSp: Float = 15f,
     val showBilingualOverlay: Boolean = true,
     val dubSpeechRate: Float = 1.08f,
@@ -119,8 +119,7 @@ sealed interface ProcessingUiState {
     data class Processing(val stage: ProcessingStage) : ProcessingUiState
     data class Ready(
         val cues: List<SubtitleCue>,
-        val rawSrt: String,
-        val isSamplePlaceholder: Boolean = false
+        val rawSrt: String
     ) : ProcessingUiState
     data class Error(val message: String) : ProcessingUiState
 }
@@ -132,6 +131,8 @@ data class SubtitleStudioUiState(
     val previewMode: PreviewMode = PreviewMode.CARDS,
     val exportFormat: SubtitleExportFormat = SubtitleExportFormat.SRT_PERSIAN,
     val subtitleSearchQuery: String = "",
+    val totalTimeShiftMs: Long = 0L,
+    val currentPlaybackMs: Long = 0L,
     val isSaving: Boolean = false,
     val lastSavedFileName: String? = null,
     val liveWatchMode: LiveWatchMode = LiveWatchMode.NORMAL,

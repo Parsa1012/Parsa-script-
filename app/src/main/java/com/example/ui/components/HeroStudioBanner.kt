@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.FilledTonalIconButton
@@ -45,8 +48,8 @@ fun HeroStudioBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(172.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .height(92.dp)
+            .clip(RoundedCornerShape(20.dp))
     ) {
         Image(
             painter = painterResource(id = R.drawable.img_studio_banner_1796707455178),
@@ -59,81 +62,107 @@ fun HeroStudioBanner(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.verticalGradient(
+                    Brush.horizontalGradient(
                         colors = listOf(
-                            Color(0x990B111C),
-                            Color(0xEA0B111C)
+                            Color(0xE80B111C),
+                            Color(0xBA0B111C)
                         )
                     )
                 )
         )
 
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(50.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Icon(
+                        imageVector = Icons.Filled.Subtitles,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(50.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Subtitles,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (activeApiKeysCount > 0) {
-                                "v1.3.0 • $activeApiKeysCount کلید فعال • SRT و دوبله"
-                            } else {
-                                "v1.3.0 • نیازمند ثبت کلید API"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            text = "v1.3.1",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
 
-                FilledTonalIconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("open_settings_button"),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = Color(0xAA1E293B),
-                        contentColor = Color.White
-                    )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(50.dp),
+                    color = if (activeApiKeysCount > 0) {
+                        Color(0x4410B981)
+                    } else {
+                        Color(0x55F59E0B)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (activeApiKeysCount > 0) {
+                            Color(0x8834D399)
+                        } else {
+                            Color(0xAAFBBF24)
+                        }
+                    ),
+                    modifier = Modifier.clickable(onClick = onOpenSettings)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "تنظیمات کلیدهای API و مدل‌ها"
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Key,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (activeApiKeysCount > 0) {
+                                "$activeApiKeysCount کلید API فعال"
+                            } else {
+                                "ثبت کلید API در تنظیمات"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
                 }
             }
 
-            Column {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White
+            FilledTonalIconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("open_settings_button"),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = Color(0xCC1E293B),
+                    contentColor = Color.White
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "پخش ویدیو با زیرنویس هم‌زمان، دوبله زنده تکه به تکه و خروجی استاندارد SRT",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFE2E8F0)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "تنظیمات کلیدهای API و مدل‌ها"
                 )
             }
         }

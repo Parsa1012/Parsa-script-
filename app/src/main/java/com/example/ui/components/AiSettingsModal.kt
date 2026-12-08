@@ -191,20 +191,28 @@ fun AiSettingsModal(
                                     HorizontalDivider()
                                     Spacer(modifier = Modifier.height(12.dp))
 
+                                    val chunkLabel = if (settings.chunkDurationSec == 60) {
+                                        "۶۰ ثانیه (۱ دقیقه)"
+                                    } else {
+                                        "${settings.chunkDurationSec} ثانیه"
+                                    }
                                     Text(
-                                        text = "اندازه هر قطعه پردازش زنده: ${settings.chunkDurationSec} ثانیه",
+                                        text = "طول هر چانک استخراج و ترجمه: $chunkLabel",
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                     Text(
-                                        text = "قطعات کوتاه‌تر یعنی معطلی کمتر هنگام توقف و شروع پخش.",
+                                        text = "مقدار پیش‌فرض ۱ دقیقه (۶۰ ثانیه) برای حفظ بافت مکالمه و کاهش تعداد درخواست API تنظیم شده است.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Slider(
-                                        value = settings.chunkDurationSec.toFloat(),
-                                        onValueChange = { onChunkDurationChange(it.roundToInt()) },
-                                        valueRange = 8f..25f,
-                                        steps = 16
+                                        value = settings.chunkDurationSec.toFloat().coerceIn(15f, 120f),
+                                        onValueChange = {
+                                            val snapped = ((it / 5f).roundToInt() * 5).coerceIn(15, 120)
+                                            onChunkDurationChange(snapped)
+                                        },
+                                        valueRange = 15f..120f,
+                                        steps = 20
                                     )
                                 }
                             }

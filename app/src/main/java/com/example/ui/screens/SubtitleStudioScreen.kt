@@ -8,10 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,7 +40,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -248,53 +244,14 @@ fun SubtitleStudioScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 640.dp),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item(key = "hero_banner") {
                         HeroStudioBanner(
                             activeApiKeysCount = activeKeyCount,
                             onOpenSettings = viewModel::openSettings
                         )
-                    }
-
-                    if (activeKeyCount == 0) {
-                        item(key = "missing_key_banner") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Key,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "برای اتصال به مدل‌های Google AI (ترنسکرایب، دوبله زنده و ترجمه روان)، حداقل یک کلید API در تنظیمات ثبت کنید.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    TextButton(
-                                        onClick = viewModel::openSettings,
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text("تنظیمات")
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     item(key = "video_picker") {
@@ -338,16 +295,17 @@ fun SubtitleStudioScreen(
                                 onUpdateDubbingSettings = viewModel::setDubbingAudioSettings
                             )
                         }
-                    }
 
-                    item(key = "processing_pipeline") {
-                        ProcessingPipelineCard(
-                            hasVideoSelected = uiState.selectedVideo != null,
-                            processingState = uiState.processingState,
-                            batchProgressText = uiState.batchProgressText,
-                            onStartProcessing = { viewModel.startFullFileProcessing() },
-                            onCancelProcessing = { viewModel.cancelProcessing() }
-                        )
+                        item(key = "processing_pipeline") {
+                            ProcessingPipelineCard(
+                                hasVideoSelected = true,
+                                chunkDurationSec = uiState.aiSettings.chunkDurationSec,
+                                processingState = uiState.processingState,
+                                batchProgressText = uiState.batchProgressText,
+                                onStartProcessing = { viewModel.startFullFileProcessing() },
+                                onCancelProcessing = { viewModel.cancelProcessing() }
+                            )
+                        }
                     }
 
                     if (readyState != null) {
@@ -364,13 +322,19 @@ fun SubtitleStudioScreen(
                                 previewMode = uiState.previewMode,
                                 exportFormat = uiState.exportFormat,
                                 searchQuery = uiState.subtitleSearchQuery,
+                                totalTimeShiftMs = uiState.totalTimeShiftMs,
+                                currentPlaybackMs = uiState.currentPlaybackMs,
                                 onSearchQueryChange = viewModel::setSubtitleSearchQuery,
                                 onPreviewModeChange = viewModel::setPreviewMode,
                                 onExportFormatChange = viewModel::setExportFormat,
                                 onEditCueText = viewModel::updateCuePersianText,
                                 onDeleteCue = viewModel::deleteCue,
                                 onMergeCueWithNext = viewModel::mergeCueWithNext,
-                                onShiftCues = viewModel::shiftAllCues,
+                                onShiftAllCues = viewModel::shiftAllCues,
+                                onResetTimeShift = viewModel::resetGlobalTimeShift,
+                                onShiftSingleCue = viewModel::shiftSingleCue,
+                                onAlignSingleCueToCurrentTime = viewModel::alignSingleCueStartToCurrentTime,
+                                onAlignAllCuesToCueAtCurrentTime = viewModel::alignAllCuesToCueAtCurrentTime,
                                 onSeekToMs = viewModel::seekToCue,
                                 onCopyRawSrt = {
                                     copyToClipboard(context, readyState.rawSrt)

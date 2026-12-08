@@ -131,6 +131,7 @@ fun VideoPlayerSection(
     var isFullscreen by remember { mutableStateOf(false) }
     var isLandscapeForced by remember { mutableStateOf(false) }
     var showAppearanceControls by remember { mutableStateOf(false) }
+    var showTranslatePanel by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     val exoPlayer = remember {
@@ -458,6 +459,24 @@ fun VideoPlayerSection(
                         .testTag("player_appearance_chip")
                 )
 
+                if (hasCuesToTranslate) {
+                    FilterChip(
+                        selected = showTranslatePanel || isTranslatingCues,
+                        onClick = { showTranslatePanel = !showTranslatePanel },
+                        label = { Text("ترجمه عامیانه") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Translate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_translate_panel_chip")
+                    )
+                }
+
                 if (liveWatchMode != LiveWatchMode.NORMAL) {
                     FilterChip(
                         selected = false,
@@ -604,8 +623,8 @@ fun VideoPlayerSection(
                 }
             }
 
-            // Colloquial Subtitle Translation Panel (Gemini 3.5 Flash)
-            AnimatedVisibility(visible = hasCuesToTranslate) {
+            // Collapsible Colloquial Subtitle Translation Panel (Gemini 3.5 Flash)
+            AnimatedVisibility(visible = hasCuesToTranslate && (showTranslatePanel || isTranslatingCues)) {
                 Column(modifier = Modifier.padding(top = 12.dp)) {
                     val languagePresets = remember {
                         listOf(
@@ -818,7 +837,7 @@ private fun VideoViewportBox(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = if (isFullscreen) 54.dp else 38.dp)
+                    .padding(horizontal = 16.dp, vertical = if (isFullscreen) 64.dp else 44.dp)
                     .testTag("live_subtitle_overlay")
             ) {
                 Column(

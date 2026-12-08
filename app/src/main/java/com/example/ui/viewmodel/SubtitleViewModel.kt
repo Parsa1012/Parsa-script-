@@ -117,7 +117,10 @@ class SubtitleViewModel(
     }
 
     fun setChunkDurationSeconds(seconds: Int) {
-        viewModelScope.launch { settingsStore.setChunkDurationSec(seconds) }
+        viewModelScope.launch {
+            settingsStore.setChunkDurationSec(seconds)
+            _uiState.update { it.copy(bufferedChunkIndices = emptySet()) }
+        }
     }
 
     fun setSubtitleAppearance(fontSizeSp: Float, showBilingual: Boolean) {
@@ -186,12 +189,17 @@ class SubtitleViewModel(
                         _uiState.update {
                             it.copy(
                                 selectedVideo = metadata,
+                                batchProgressText = null,
+                                subtitleSearchQuery = "",
+                                totalTimeShiftMs = 0L,
+                                currentPlaybackMs = 0L,
                                 liveWatchMode = LiveWatchMode.NORMAL,
                                 isChunkBuffering = false,
                                 bufferingMessage = null,
                                 activeCueIndex = null,
                                 activeSubtitleText = null,
                                 activeEnglishText = null,
+                                lastFailoverTrace = null,
                                 bufferedChunkIndices = cached.bufferedChunkIndices,
                                 liveCues = cached.cues,
                                 processingState = ProcessingUiState.Ready(
@@ -213,12 +221,15 @@ class SubtitleViewModel(
                                 processingState = ProcessingUiState.Idle,
                                 batchProgressText = null,
                                 subtitleSearchQuery = "",
+                                totalTimeShiftMs = 0L,
+                                currentPlaybackMs = 0L,
                                 liveWatchMode = LiveWatchMode.NORMAL,
                                 isChunkBuffering = false,
                                 bufferingMessage = null,
                                 activeCueIndex = null,
                                 activeSubtitleText = null,
                                 activeEnglishText = null,
+                                lastFailoverTrace = null,
                                 bufferedChunkIndices = emptySet(),
                                 liveCues = emptyList(),
                                 lastSavedFileName = null
@@ -296,10 +307,12 @@ class SubtitleViewModel(
         val newEn = matchingCue?.englishText
         if (newIdx != state.activeCueIndex ||
             newFa != state.activeSubtitleText ||
-            newEn != state.activeEnglishText
+            newEn != state.activeEnglishText ||
+            kotlin.math.abs(positionMs - state.currentPlaybackMs) >= 200L
         ) {
             _uiState.update {
                 it.copy(
+                    currentPlaybackMs = positionMs,
                     activeCueIndex = newIdx,
                     activeSubtitleText = newFa,
                     activeEnglishText = newEn
@@ -775,11 +788,15 @@ class SubtitleViewModel(
             it.copy(
                 liveWatchMode = LiveWatchMode.NORMAL,
                 processingState = ProcessingUiState.Idle,
+                batchProgressText = null,
+                subtitleSearchQuery = "",
+                totalTimeShiftMs = 0L,
                 isChunkBuffering = false,
                 bufferingMessage = null,
                 activeCueIndex = null,
                 activeSubtitleText = null,
                 activeEnglishText = null,
+                lastFailoverTrace = null,
                 bufferedChunkIndices = emptySet(),
                 liveCues = emptyList(),
                 lastSavedFileName = null
@@ -825,7 +842,47 @@ class SubtitleViewModel(
     }
 
     fun shiftAllCues(deltaMs: Long) {
+        if (deltaMs == 0L) return
+        _uiState.update { it.copy(totalTimeShiftMs = it.totalTimeShiftMs + deltaMs) }
         applyCuesMutation { cues -> SrtFormatter.shiftCues(cues, deltaMs) }
+    }
+
+    fun resetGlobalTimeShift() {
+        val currentOffset = _uiState.value.totalTimeShiftMs
+        if (currentOffset == 0L) return
+        _uiState.update { it.copy(totalTimeShiftMs = 0L) }
+        applyCuesMutation { cues -> SrtFormatter.shiftCues(cues, -currentOffset) }
+    }
+
+    fun shiftSingleCue(cueIndex: Int, startDeltaMs: Long, endDeltaMs: Long) {
+        applyCuesMutation { cues ->
+            SrtFormatter.shiftSingleCue(cues, cueIndex, startDeltaMs, endDeltaMs)
+        }
+    }
+
+    fun alignAllCuesToCueAtCurrentTime(cueIndex: Int) {
+        val state = _uiState.value
+        val current = state.processingState as? ProcessingUiState.Ready ?: return
+        val targetCue = current.cues.firstOrNull { it.index == cueIndex } ?: return
+        val delta = SrtFormatter.computeAlignDeltaMs(targetCue, state.currentPlaybackMs)
+        if (delta != 0L) {
+            shiftAllCues(delta)
+            _sideEffects.tryEmit(
+                SubtitleSideEffect.ShowMessage(
+                    "تمام زیرنویس‌ها به اندازه ${SrtFormatter.formatOffsetReadable(delta)} با لحظه فعلی ویدیو هم‌گام شدند."
+                )
+            )
+        }
+    }
+
+    fun alignSingleCueStartToCurrentTime(cueIndex: Int) {
+        val state = _uiState.value
+        val current = state.processingState as? ProcessingUiState.Ready ?: return
+        val targetCue = current.cues.firstOrNull { it.index == cueIndex } ?: return
+        val delta = SrtFormatter.computeAlignDeltaMs(targetCue, state.currentPlaybackMs)
+        if (delta != 0L) {
+            shiftSingleCue(cueIndex, startDeltaMs = delta, endDeltaMs = delta)
+        }
     }
 
     fun deleteCue(cueIndex: Int) {
@@ -844,14 +901,23 @@ class SubtitleViewModel(
             _uiState.update {
                 it.copy(
                     liveCues = emptyList(),
+                    activeCueIndex = null,
+                    activeSubtitleText = null,
+                    activeEnglishText = null,
                     processingState = ProcessingUiState.Idle
                 )
             }
         } else {
             val rebuilt = SrtFormatter.formatCues(updatedCues, state.exportFormat)
+            val matching = updatedCues.firstOrNull {
+                state.currentPlaybackMs in it.startTimeMs..it.endTimeMs
+            }
             _uiState.update {
                 it.copy(
                     liveCues = updatedCues,
+                    activeCueIndex = matching?.index,
+                    activeSubtitleText = matching?.persianText,
+                    activeEnglishText = matching?.englishText,
                     processingState = current.copy(cues = updatedCues, rawSrt = rebuilt)
                 )
             }

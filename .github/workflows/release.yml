@@ -1,4 +1,4 @@
-name: Build and Release Android APK (v1.3.0)
+name: Build and Release Android APK (v1.3.1)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Test, Build Release APK & Publish v1.3.0
+    name: Test, Build Release APK & Publish v1.3.1
     runs-on: ubuntu-latest
 
     steps:
@@ -92,7 +92,7 @@ jobs:
           mkdir -p dist
           "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 \
             "app/build/outputs/apk/release/app-release.apk" \
-            "dist/ZirnevisYar-v1.3.0-aligned.apk"
+            "dist/ZirnevisYar-v1.3.1-aligned.apk"
           "${BUILD_TOOLS_DIR}/apksigner" sign \
             --ks "${{ env.KEYSTORE_PATH }}" \
             --ks-key-alias "${{ env.SIGN_ALIAS }}" \
@@ -101,26 +101,25 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out "dist/ZirnevisYar-v1.3.0.apk" \
-            "dist/ZirnevisYar-v1.3.0-aligned.apk"
-          rm -f "dist/ZirnevisYar-v1.3.0-aligned.apk" "dist/ZirnevisYar-v1.3.0.apk.idsig"
-          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "dist/ZirnevisYar-v1.3.0.apk"
+            --out "dist/ZirnevisYar-v1.3.1.apk" \
+            "dist/ZirnevisYar-v1.3.1-aligned.apk"
+          rm -f "dist/ZirnevisYar-v1.3.1-aligned.apk" "dist/ZirnevisYar-v1.3.1.apk.idsig"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "dist/ZirnevisYar-v1.3.1.apk"
 
-      - name: Publish directly to GitHub Release v1.3.0 (no workflow artifacts)
+      - name: Publish directly to GitHub Release v1.3.1 (no workflow artifacts)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.0
-          name: "نسخه 1.3.0 - زیرنویس‌یار (سازگار با اندروید ۱۳ و A32)"
+          tag_name: v1.3.1
+          name: "نسخه 1.3.1 - زیرنویس‌یار (چانک ۱ دقیقه‌ای و جابه‌جایی زمان‌بندی)"
           body: |
-            ## تغییرات و رفع باگ‌های نسخه 1.3.0 زیرنویس‌یار
-            - **رفع مشکل نصب در اندروید ۱۳ و گوشی‌هایی مثل Galaxy A32:** خروجی Release غیر دیباگ با امضای استاندارد سه‌گانه (v1 + v2 + v3) و ترازبندی حافظه (`zipalign -p 4`) — نکته: اگر نسخه آزمایشی قدیمی قبلاً نصب شده، ابتدا آن را پاک کرده و سپس نسخه جدید را نصب کنید.
-            - **پشتیبانی از ویدیوهای MKV / AVI / AC3 / MP3:** افزودن مبدل داخلی MediaCodec به WAV برای کدک‌های صوتی غیر AAC و رفع باگ لغزش زمان‌بندی در استخراج قطعات صوتی.
-            - **بهبود ترجمه ویدیوهای طولانی:** دسته‌بندی هوشمند ترجمه عامیانه به بخش‌های ۳۵تایی برای جلوگیری از بریده شدن خروجی JSON.
-            - **ذخیره پیشرفت و پایداری در اندروید ۱۳:** ذخیره مرحله‌به‌مرحله هنگام پردازش کامل ویدیو همراه با نمایش پیشرفت قطعه، سازگاری کامل ذخیره‌سازی با MediaStore در One UI 5، حفظ وضعیت پخش هنگام چرخش صفحه و توقف خودکار پخش در پس‌زمینه.
-            - **امکانات جدید پلیر و ویرایشگر:** جستجو و فیلتر در میان دیالوگ‌ها، کنترل سرعت پخش ویدیو (`0.75x` تا `1.5x`)، دکمه چرخش افقی در تمام‌صفحه، و شمارشگر زنده استراحت کلیدها در تنظیمات.
+            ## تغییرات و رفع باگ‌های نسخه 1.3.1 زیرنویس‌یار
+            - **تغییر اندازه قطعات ترجمه و استخراج به ۱ دقیقه (۶۰ ثانیه):** پیش‌فرض پردازش هم‌زمان و کامل از ۱۲ ثانیه به ۶۰ ثانیه ارتقا یافت (قابل تنظیم بین ۱۵ تا ۱۲۰ ثانیه) تا زمینه دیالوگ‌ها حفظ شود و سرعت ترجمه ویدیوهای طولانی بیشتر شود.
+            - **جابه‌جایی و هم‌گام‌سازی کامل زمان زیرنویس‌ها:** امکان جلو/عقب بردن کلی زمان‌بندی کل زیرنویس‌ها (`±0.5ث`، `±1ث`، `±5ث`)، بازنشانی جابه‌جایی کل، تنظیم زمان تک‌تک دیالوگ‌ها و هم‌گام‌سازی دقیق با لحظه فعلی پخش ویدیو.
+            - **رفع باگ‌های پردازش و پایداری:** افزایش تایم‌اوت شبکه برای قطعات ۱ دقیقه‌ای، تبدیل صدای استریو/چندکاناله و نمونه‌برداری بالا به WAV مونو کم‌حجم، همگام‌سازی کش پروژه با `Mutex` برای جلوگیری از تداخل ذخیره‌سازی، به‌روزرسانی آنی زیرنویس فعال پس از تغییر زمان و پاک‌سازی کش قطعات هنگام تغییر طول چانک.
+            - **رابط کاربری خلوت‌تر و تمیزتر:** هدر جمع‌وجور با وضعیت کلید API، پنهان شدن بخش‌های اضافه پیش از انتخاب ویدیو، جمع‌شدن پنل انتخاب فایل پس از بارگذاری ویدیو، دسترسی سریع به ترجمه عامیانه با چیپ تاشو و افزایش فاصله کادر زیرنویس با نوار کنترل پلیر.
           draft: false
           prerelease: false
           overwrite_files: true
-          files: dist/ZirnevisYar-v1.3.0.apk
+          files: dist/ZirnevisYar-v1.3.1.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

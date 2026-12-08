@@ -72,15 +72,46 @@ object SrtFormatter {
 
     fun shiftCues(cues: List<SubtitleCue>, deltaMs: Long): List<SubtitleCue> {
         return cues.mapIndexed { idx, cue ->
-            val newStart = (cue.startTimeMs + deltaMs).coerceAtLeast(0L)
             val duration = (cue.endTimeMs - cue.startTimeMs).coerceAtLeast(500L)
-            val newEnd = (cue.endTimeMs + deltaMs).coerceAtLeast(newStart + duration.coerceAtLeast(500L))
+            val newStart = (cue.startTimeMs + deltaMs).coerceAtLeast(0L)
+            val shiftedEnd = (cue.endTimeMs + deltaMs).coerceAtLeast(newStart + duration)
             cue.copy(
                 index = idx + 1,
                 startTimeMs = newStart,
-                endTimeMs = newEnd
+                endTimeMs = shiftedEnd
             )
         }
+    }
+
+    fun shiftSingleCue(
+        cues: List<SubtitleCue>,
+        cueIndex: Int,
+        startDeltaMs: Long,
+        endDeltaMs: Long
+    ): List<SubtitleCue> {
+        val updated = cues.map { cue ->
+            if (cue.index != cueIndex) {
+                cue
+            } else {
+                val newStart = (cue.startTimeMs + startDeltaMs).coerceAtLeast(0L)
+                val newEnd = (cue.endTimeMs + endDeltaMs).coerceAtLeast(newStart + 400L)
+                cue.copy(startTimeMs = newStart, endTimeMs = newEnd)
+            }
+        }
+        return updated
+            .sortedBy { it.startTimeMs }
+            .mapIndexed { idx, cue -> cue.copy(index = idx + 1) }
+    }
+
+    fun computeAlignDeltaMs(cue: SubtitleCue, targetPlaybackMs: Long): Long {
+        return targetPlaybackMs.coerceAtLeast(0L) - cue.startTimeMs
+    }
+
+    fun formatOffsetReadable(offsetMs: Long): String {
+        if (offsetMs == 0L) return "۰ ثانیه"
+        val sign = if (offsetMs > 0L) "+" else "-"
+        val absSec = kotlin.math.abs(offsetMs) / 1000.0
+        return String.format(Locale.US, "%s%.1f ثانیه", sign, absSec)
     }
 
     fun deleteCueAndReindex(cues: List<SubtitleCue>, cueIndex: Int): List<SubtitleCue> {

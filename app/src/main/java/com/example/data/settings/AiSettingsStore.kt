@@ -30,7 +30,7 @@ class AiSettingsStore(private val context: Context) {
         val MODELS_JSON = stringPreferencesKey("models_by_task_json")
         val AUTO_FAILOVER = booleanPreferencesKey("auto_failover")
         val TARGET_LANGUAGE = stringPreferencesKey("target_language")
-        val CHUNK_DURATION_SEC = intPreferencesKey("chunk_duration_sec")
+        val CHUNK_DURATION_SEC = intPreferencesKey("chunk_duration_sec_v2")
         val SUBTITLE_FONT_SIZE_SP = floatPreferencesKey("subtitle_font_size_sp")
         val SHOW_BILINGUAL_OVERLAY = booleanPreferencesKey("show_bilingual_overlay")
         val DUB_SPEECH_RATE = floatPreferencesKey("dub_speech_rate")
@@ -43,7 +43,7 @@ class AiSettingsStore(private val context: Context) {
         val autoFailover = prefs[Keys.AUTO_FAILOVER] ?: true
         val targetLang = prefs[Keys.TARGET_LANGUAGE]
             ?: "فارسی عامیانه (روان با اصطلاحات ایرانی)"
-        val chunkDuration = (prefs[Keys.CHUNK_DURATION_SEC] ?: 12).coerceIn(8, 25)
+        val chunkDuration = (prefs[Keys.CHUNK_DURATION_SEC] ?: 60).coerceIn(15, 120)
         val fontSize = (prefs[Keys.SUBTITLE_FONT_SIZE_SP] ?: 15f).coerceIn(12f, 24f)
         val showBilingual = prefs[Keys.SHOW_BILINGUAL_OVERLAY] ?: true
         val speechRate = (prefs[Keys.DUB_SPEECH_RATE] ?: 1.08f).coerceIn(0.8f, 1.5f)
@@ -179,7 +179,7 @@ class AiSettingsStore(private val context: Context) {
 
     suspend fun setChunkDurationSec(seconds: Int) {
         context.aiSettingsDataStore.edit { prefs ->
-            prefs[Keys.CHUNK_DURATION_SEC] = seconds.coerceIn(8, 25)
+            prefs[Keys.CHUNK_DURATION_SEC] = seconds.coerceIn(15, 120)
         }
     }
 

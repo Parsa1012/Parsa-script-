@@ -284,13 +284,18 @@ object AudioChunkExtractor {
             }
 
             val safeChannels = channelCount.coerceAtLeast(1)
-            val (finalPcm, finalChannels) = if (safeChannels > 2) {
-                downmixMultichannel16BitToMono(pcmBytes, safeChannels) to 1
+            val monoPcm = if (safeChannels > 1) {
+                downmixMultichannel16BitToMono(pcmBytes, safeChannels)
             } else {
-                pcmBytes to safeChannels
+                pcmBytes
+            }
+            val (finalPcm, finalSampleRate) = if (sampleRate > 24_000) {
+                downsampleMono16BitHalf(monoPcm) to (sampleRate / 2)
+            } else {
+                monoPcm to sampleRate
             }
 
-            val wavBytes = wrapPcmAsWav(finalPcm, sampleRate, finalChannels)
+            val wavBytes = wrapPcmAsWav(finalPcm, finalSampleRate, 1)
             if (wavBytes.size > MAX_INLINE_BYTES) {
                 return Result.failure(
                     IllegalStateException("حجم قطعه صوتی WAV بیش از حد مجاز است. مدت قطعه را کاهش دهید.")
@@ -341,6 +346,20 @@ object AudioChunkExtractor {
             }
             val avg = (sum / channels).coerceIn(Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong()).toShort()
             out.putShort(avg)
+        }
+        return out.array()
+    }
+
+    private fun downsampleMono16BitHalf(monoBytes: ByteArray): ByteArray {
+        val sampleCount = monoBytes.size / 2
+        val halfCount = sampleCount / 2
+        if (halfCount <= 0) return monoBytes
+        val src = ByteBuffer.wrap(monoBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteBuffer.allocate(halfCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until halfCount) {
+            val s1 = src.short.toInt()
+            val s2 = src.short.toInt()
+            out.putShort(((s1 + s2) / 2).toShort())
         }
         return out.array()
     }

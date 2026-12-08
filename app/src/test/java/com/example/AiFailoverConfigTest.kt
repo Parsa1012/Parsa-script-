@@ -27,6 +27,7 @@ class AiFailoverConfigTest {
             listOf("gemini-3.5-flash", "gemini-4-hydrogen"),
             defaults[AiTaskType.SUBTITLE_TRANSLATE]
         )
+        assertEquals(60, AiSettingsState().chunkDurationSec)
     }
 
     @Test

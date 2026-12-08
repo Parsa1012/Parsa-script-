@@ -110,6 +110,46 @@ class SrtFormatterTest {
     }
 
     @Test
+    fun shiftCues_preservesDurationWhenClampedAtZero() {
+        val cues = listOf(
+            SubtitleCue(index = 1, startTimeMs = 200L, endTimeMs = 1_200L, englishText = "A", persianText = "الف")
+        )
+        val shifted = SrtFormatter.shiftCues(cues, -1_000L)
+        assertEquals(0L, shifted[0].startTimeMs)
+        assertEquals(1_000L, shifted[0].endTimeMs)
+    }
+
+    @Test
+    fun shiftSingleCue_adjustsOnlyTargetCueAndMaintainsMinDuration() {
+        val cues = listOf(
+            SubtitleCue(index = 1, startTimeMs = 1_000L, endTimeMs = 2_500L, englishText = "One", persianText = "یک"),
+            SubtitleCue(index = 2, startTimeMs = 3_000L, endTimeMs = 5_000L, englishText = "Two", persianText = "دو")
+        )
+
+        val shiftedCue2 = SrtFormatter.shiftSingleCue(cues, cueIndex = 2, startDeltaMs = -500L, endDeltaMs = -500L)
+        assertEquals(1_000L, shiftedCue2[0].startTimeMs)
+        assertEquals(2_500L, shiftedCue2[0].endTimeMs)
+        assertEquals(2_500L, shiftedCue2[1].startTimeMs)
+        assertEquals(4_500L, shiftedCue2[1].endTimeMs)
+
+        // Ensure end cannot cross below start + 400ms
+        val clampedEnd = SrtFormatter.shiftSingleCue(cues, cueIndex = 1, startDeltaMs = 0L, endDeltaMs = -5_000L)
+        assertEquals(1_000L, clampedEnd[0].startTimeMs)
+        assertEquals(1_400L, clampedEnd[0].endTimeMs)
+    }
+
+    @Test
+    fun computeAlignDeltaMs_and_formatOffsetReadable_workAccurately() {
+        val cue = SubtitleCue(index = 1, startTimeMs = 4_200L, endTimeMs = 6_000L, englishText = "Hi", persianText = "سلام")
+        assertEquals(1_800L, SrtFormatter.computeAlignDeltaMs(cue, targetPlaybackMs = 6_000L))
+        assertEquals(-1_200L, SrtFormatter.computeAlignDeltaMs(cue, targetPlaybackMs = 3_000L))
+
+        assertEquals("۰ ثانیه", SrtFormatter.formatOffsetReadable(0L))
+        assertEquals("+1.5 ثانیه", SrtFormatter.formatOffsetReadable(1_500L))
+        assertEquals("-2.0 ثانیه", SrtFormatter.formatOffsetReadable(-2_000L))
+    }
+
+    @Test
     fun suggestSrtFileName_replacesVideoExtensionAndSanitizes() {
         assertEquals("lecture_01.fa.srt", SrtFormatter.suggestSrtFileName("lecture_01.mp4"))
         assertEquals("my_video.fa.srt", SrtFormatter.suggestSrtFileName("my:video?.mkv"))
